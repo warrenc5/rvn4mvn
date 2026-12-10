@@ -1,6 +1,30 @@
+//JAVA_OPTIONS --enable-native-access=ALL-UNNAMED -Djava.util.logging.config.file=src/main/resources/logging.properties
+//DEPS mobi.mofokom:graalson:1.0.7
+//DEPS org.jline:jline:3.30.17
+//DEPS org.slf4j:slf4j-jdk14:2.0.7
+//DEPS org.slf4j:slf4j-api:2.0.7
+//DEPS org.bouncycastle:bcprov-jdk18on:1.78.1
+//DEPS org.bouncycastle:bcpkix-jdk18on:1.78.1
+//DEPS org.apache.maven:maven-core:3.6.3
+//DEPS org.apache.maven:maven-artifact:3.6.3
+//DEPS org.apache.maven.resolver:maven-resolver-impl:1.0.3
+//DEPS org.codehaus.plexus:plexus-classworlds:2.6.0
+//DEPS org.jgrapht:jgrapht-core:1.5.2
+//DEPS jakarta.xml.bind:jakarta.xml.bind-api:3.0.1
+//DEPS jakarta.json:jakarta.json-api:2.1.0
+//DEPS io.netty:netty-all:4.1.90.Final
 //TODO
 // create aggregate pom for known projects to resolve deps
 package rvn;
+import rvn.util.Hasher;
+import rvn.project.ImportFinder;
+import rvn.project.Project;
+import rvn.repo.ProxyServer;
+import rvn.watcher.PathWatcher;
+import rvn.watcher.EventWatcher;
+import rvn.config.ConfigFactory;
+import rvn.config.Config;
+import rvn.build.BuildIt;
 
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -8,39 +32,45 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Scanner;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadFactory;
-import java.util.logging.Level;
 import java.util.logging.LogManager;
-import java.util.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import rvn.commands.CommandProcessor;
+
 import java.util.stream.Stream;
-import static rvn.Ansi.ANSI_BOLD;
-import static rvn.Ansi.ANSI_GREEN;
-import static rvn.Ansi.ANSI_RESET;
-import static rvn.Ansi.ANSI_WHITE;
-import static rvn.Util.log;
-import static rvn.Util.logX;
+
+import static rvn.util.Ansi.ANSI_BOLD;
+import static rvn.util.Ansi.ANSI_GREEN;
+import static rvn.util.Ansi.ANSI_RESET;
+import static rvn.util.Ansi.ANSI_WHITE;
+import static rvn.util.Util.log;
+import static rvn.util.Util.logX;
 
 /**
  *
  * @author wozza
  */
-public class Rvn extends Thread {
+public class Rvn extends Thread implements Startable {
 
     /**
      * TODO: autoResume -rf module projects
      */
     private ImportFinder iFinder;
-    private Logger log = Logger.getLogger(Rvn.class.getName());
-    private static Logger slog = Logger.getLogger(Rvn.class.getName());
+    private final List<Startable> startables = new CopyOnWriteArrayList<>();
+    private Logger log = LoggerFactory.getLogger(Rvn.class);
+    private static Logger slog = LoggerFactory.getLogger(Rvn.class);
 
     private Map<String, String> hashes;
     private Path config;
@@ -65,7 +95,7 @@ public class Rvn extends Thread {
     }
 
     public static void main(String[] args) throws Exception {
-        Logger.getAnonymousLogger().warning(ANSI_BOLD + ANSI_GREEN + "Raven 4 Maven" + ANSI_RESET);
+        LoggerFactory.getLogger("anonymous").warn(ANSI_BOLD + ANSI_GREEN + "Raven 4 Maven" + ANSI_RESET);
         Rvn rvn = new Rvn(args);
         rvn.init();
         //Globals.locations.addAll(Arrays.asList(args).stream().filter(s -> !s.startsWith("!")).collect(toList()));
@@ -79,7 +109,7 @@ public class Rvn extends Thread {
 
     private Duration timeout = Duration.ofSeconds(60);
 
-    static ThreadFactory tFactory = new ThreadFactory() {
+    public static ThreadFactory tFactory = new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
 
@@ -91,7 +121,7 @@ public class Rvn extends Thread {
             t.setUncaughtExceptionHandler(new UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread t, Throwable e) {
-                    slog.log(Level.SEVERE, "+++++++" + e.getMessage(), e);
+                    slog.error("+++++++ {}", e.getMessage(), e);
                 }
             });
             return t;
@@ -104,12 +134,15 @@ public class Rvn extends Thread {
         this.setName("Rvn_Main");
 
         this.setDefaultUncaughtExceptionHandler((e, t) -> {
-            log.log(Level.WARNING, e.getName() + " " + t.getMessage(), t);
+            log.warn("{} {}", e.getName(), t.getMessage(), t);
         });
 
         System.out.print(ANSI_RESET + ANSI_RESET + ANSI_WHITE);
-        project = Project.getInstance();
-        buildIt = BuildIt.getInstance();
+        project = getProject();
+        buildIt = getBuildIt();
+        addStartable(buildIt);
+        addStartable(getPathWatcher());
+        addStartable(getEventWatcher());
         this.setDaemon(true);
     }
 
@@ -122,11 +155,11 @@ public class Rvn extends Thread {
                 .distinct()
                 .forEach(p -> {
                     Path normalized = p.toAbsolutePath().normalize();
-                    if (ConfigFactory.getInstance().isConfigFile(p)) {
+                    if (getConfigFactory().isConfigFile(p)) {
                         Globals.configs.add(p);
                     } else {
-                        ConfigFactory.getInstance().scanForConfigs(p);
-                        log.info("adding " + normalized);
+                        getConfigFactory().scanForConfigs(p);
+                        log.info("adding {}", normalized);
                         Globals.locations.add(normalized.toString());
                     }
                 });
@@ -136,16 +169,17 @@ public class Rvn extends Thread {
     @Override
     public void run() {
         try {
-            //commandProcessor.processStdInOld();
             commandProcessor.processStdIn();
         } catch (IOException ex) {
             log(log, ex);
         } catch (Exception ex) {
             logX(log, ex);
         }
-        buildIt.start();
-        PathWatcher.getInstance().start();
-        EventWatcher.getInstance().start();
+        try {
+            startAll();
+        } catch (Exception ex) {
+            logX(log, ex);
+        }
 
         while (this.isAlive()) {
             try {
@@ -158,17 +192,17 @@ public class Rvn extends Thread {
     public void init() throws Exception {
         this.commandProcessor = new CommandProcessor(this);
 
-        log.info(System.getProperties().toString());
+        log.trace("{}", System.getProperties());
 
-        Hasher.getInstance().readHashes();
+        getHasher().readHashes();
 
         URL location = Rvn.class.getProtectionDomain().getCodeSource().getLocation();
         System.out.println("Code in  " + location.getFile());
         System.out.println("Running in " + Paths.get(".").toAbsolutePath().normalize().toString());
-        ConfigFactory.getInstance().loadDefaultConfiguration();
-        ConfigFactory.getInstance().addDefaultLocation();
+        getConfigFactory().loadDefaultConfiguration();
+        getConfigFactory().addDefaultLocation();
 
-        ConfigFactory.getInstance().scan();
+        getConfigFactory().scan();
         project.updateIndex();
     }
 
@@ -177,16 +211,16 @@ public class Rvn extends Thread {
                 .map(f -> f.substring(filename.lastIndexOf(".") + 1));
     }
 
-    static void resetOut() {
+    public static void resetOut() {
         System.setOut(out);
         System.setErr(err);
     }
 
-    static void writeFileToStdout(Path tp) throws FileNotFoundException, IOException {
+    public static void writeFileToStdout(Path tp) throws FileNotFoundException, IOException {
         writeFileToStdout(tp.toFile());
     }
 
-    static void writeFileToStdout(File tf) throws FileNotFoundException, IOException {
+    public static void writeFileToStdout(File tf) throws FileNotFoundException, IOException {
         if (tf != null) {
             try (FileReader reader = new FileReader(tf)) {
                 char c[] = new char[1024];
@@ -195,23 +229,27 @@ public class Rvn extends Thread {
                     slog.info(new String(c, 0, l));
                 }
             }
-            slog.info(ANSI_WHITE + tf + ANSI_RESET);
+            slog.info(ANSI_WHITE + "{}" + ANSI_RESET, tf);
         }
     }
 
     static {
         try {
-            URL resource = Rvn.class.getResource("/logging.properties");
+            // prefer the configured file, fall back to the classpath resource
+            String config = System.getProperty("java.util.logging.config.file");
+            URL resource = null;
+            if (config != null && !config.isBlank() && new File(config).exists()) {
+                resource = new File(config).toURI().toURL();
+            } else {
+                resource = Rvn.class.getResource("/logging.properties");
+            }
             if (resource != null) {
-                URI logging = resource.toURI();
-                // System.out.println(String.format("%1$s %2$s", logging,
-                // Files.exists(Paths.get(logging))));
-                LogManager.getLogManager().readConfiguration(logging.toURL().openStream());
+                LogManager.getLogManager().readConfiguration(resource.openStream());
                 System.err.println("configured logging " + resource.toExternalForm());
             } else {
                 System.err.println("no /logging.properties found in classpath");
             }
-        } catch (URISyntaxException | IOException ex) {
+        } catch (IOException ex) {
         }
     }
 
@@ -231,6 +269,22 @@ public class Rvn extends Thread {
         return Project.getInstance();
     }
 
+    public static ConfigFactory getConfigFactory() {
+        return ConfigFactory.getInstance();
+    }
+
+    public static EventWatcher getEventWatcher() {
+        return EventWatcher.getInstance();
+    }
+
+    public static Hasher getHasher() {
+        return Hasher.getInstance();
+    }
+
+    public static ImportFinder getImportFinder() {
+        return ImportFinder.getInstance();
+    }
+
     public static Config getGlobalConfig() {
         return Globals.config;
     }
@@ -241,6 +295,21 @@ public class Rvn extends Thread {
 
     public static void exit(int i) {
         System.exit(1);
+    }
+
+    public Rvn addStartable(Startable startable) {
+        startables.add(startable);
+        return this;
+    }
+
+    public void startAll() throws Exception {
+        for (Startable startable : startables) {
+            startable.start();
+        }
+    }
+
+    public void stopAll() {
+        startables.forEach(Startable::stop);
     }
 
 }

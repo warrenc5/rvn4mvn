@@ -1,29 +1,41 @@
 package rvn.commands;
+import rvn.project.NVV;
 
 import static java.lang.Boolean.FALSE;
 import static java.lang.Boolean.TRUE;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Scanner;
 import java.util.Set;
-import java.util.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import rvn.BuildIt;
-import rvn.CommandHandler;
+import rvn.build.BuildIt;
+import rvn.Rvn;
 import rvn.Globals;
 import static rvn.Globals.buildIndex;
-import rvn.NVV;
 
 public class NumberRangeCommand extends CommandHandler {
 
     public NumberRangeCommand() {
-        super("(\\d+)-(\\d+)([!`])?", "1`,3-5", "Builds the given project with the commands. To rebuild last use `,  To list commands omit the second argument.", (command) -> {
-            BuildIt buildIt = BuildIt.getInstance();
+        super(BuildCommands.GROUP, "numberRange", "(\\d+)-(\\d+)([!`])?", "1`,3-5", "Builds the given project with the commands. To rebuild last use `,  To list commands omit the second argument.");
+    }
+
+    @Override
+    public boolean matches(String command) {
+        // tokens of digits, commas, ranges and ! ` directives e.g. 1`,3-5
+        return (command != null && command.trim().matches("[0-9][0-9,\\-`!]*")) || super.matches(command);
+    }
+
+    @Override
+    public Boolean execute(String command) {
+            BuildIt buildIt = Rvn.getBuildIt();
             Scanner scanner = new Scanner(command);
             scanner.useDelimiter(Pattern.compile(","));
 
-            Logger log = Logger.getLogger(NumberRangeCommand.class.getName());
-            log.info(command);
+            Logger log = LoggerFactory.getLogger(NumberRangeCommand.class);
+            log.info("{}", command);
 
             Integer cmdIndex = null;
             Set<NVV> nvvs = new HashSet<>();
@@ -45,7 +57,7 @@ public class NumberRangeCommand extends CommandHandler {
                     directive = matcher.group(3);
                 }
                 if (Globals.buildIndex.size() <= start) {
-                    log.warning("not enough projects max is " + (start = Globals.buildIndex.size()));
+                    log.warn("not enough projects max is {}", (start = Globals.buildIndex.size()));
                     return TRUE;
                 }
 
@@ -67,7 +79,15 @@ public class NumberRangeCommand extends CommandHandler {
             buildIt.lock.release();
 
             return TRUE;
-        }); 
+    }
+
+    @Override
+    public List<String> completions(String input) {
+        List<String> candidates = super.completions(input);
+        if (input == null || input.matches("[0-9]*")) {
+            addBuildIndexCompletions(candidates, input == null ? "" : input);
+        }
+        return candidates;
     }
 }
 /**
@@ -85,7 +105,7 @@ public class NumberRangeCommand extends CommandHandler {
                     cmd = commands.get(cmdIdx);
                     log.info(cmd);
                     if ("!".equals(matcher.group(2))) {
-                        ConfigFactory.getInstance().toggleCommand(nvv, cmd);
+                        Rvn.getConfigFactory().toggleCommand(nvv, cmd);
                     } else {
                         buildIt.buildACommand(nvv, cmd);
                     }

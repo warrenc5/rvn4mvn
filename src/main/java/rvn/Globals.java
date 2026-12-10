@@ -1,4 +1,7 @@
 package rvn;
+import rvn.project.NVV;
+import rvn.repo.ProxyServer;
+import rvn.config.Config;
 
 import java.io.File;
 import java.nio.file.Path;
@@ -71,10 +74,10 @@ public class Globals {
     public static Instant thenStarted = null;
     public static Map<LocalDateTime, String> history = null;
 
-    static Map<NVV, String> lastCommand;
-    static Set<Path> configs;
+    public static Map<NVV, String> lastCommand;
+    public static Set<Path> configs;
     public static final String INVERSE = "!";
-    static ProxyServer ps;
+    public static ProxyServer ps;
 
     static {
         init();

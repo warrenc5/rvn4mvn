@@ -3,3 +3,6 @@ target
 .*.sw*
 .lock
 *.tar
+
+# large local binary, not for git
+/rvn

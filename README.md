@@ -1,60 +1,104 @@
 # Raven 4 Maven
 
-This is my file system monitor which runs maven when the project or repository filesystem changes. 
+A file system monitor that runs maven when project or repository files change.
 
-It's helpful to me for working on multimodule projects with interdependecies across other projects.
+Its main purpose is to handle multiple projects across large, related but
+disparate code bases, where different branches, builds and versions of the
+same artifacts coexist. It watches project directories and the local
+`~/.m2/repository`, resolves every `pom.xml` to its GAV coordinate
+(groupId, artifactId, version, parent), builds a dependency graph across all
+of them and rebuilds affected projects in dependency order whenever a change
+lands — so editing a shared library somewhere automatically triggers rebuilds
+of everything that depends on it, including projects in completely separate
+source trees.
 
-Features
-* Runs as a cmdline application
-* Generates config file on first run
-* Reloads own configuration file
-* Watches directories with *.poms in the .m2/repository 
-* Watches project directories with pom.xml
-* Build dependency graph and recompiles all affected projects.
-* Custom mvn commands for each project
-* Uses settings.xml file in project directory
-* Automatically detects maven daemon and uses that.
+Every project setting is overridable per coordinate (or per coordinate
+pattern): different `mvnCmd`, `mvnArgs`, `mvnOpts`, `javaHome`, `settings`
+file, `timeout` and daemon mode can apply to different branches or checkouts
+of the same artifact simultaneously.
 
-After installing 
-set in your .profile
+## Features
 
-> alias rvn='java -jar ~/.m2/repository/mofokom/rvn/1.0-SNAPSHOT/rvn-1.0-SNAPSHOT.jar'
+* Runs as a cmdline application, responsive to stdin commands immediately while the initial scan runs in the background
+* Interactive JLine prompt: staged tab completion (groups, then names, then arguments), command history (`~/.rvn.history`) and ANSI highlighting
+* Commands belong to groups (builds, outputs, projects, configs, helps) and can be invoked as group + name, e.g. `builds quit`
+* Runnable via JBang straight from source (`./rvn-jbang.sh`)
+* Generates a config file on first run and reloads it on demand (`@`)
+* Watches configured directories for `pom.xml` files with regex include/exclude matching on directories, files and GAV coordinates
+* Watches the `*.pom` files in `~/.m2/repository` — installing an artifact re-triggers builds of anything that depends on it
+* Interpolates properties and resolves parents when reading poms, matching coordinates with regexes (`.*::.*` etc)
+* Builds the dependency graph and recompiles all affected projects, in dependency order
+* Custom mvn commands per project or per coordinate pattern, with `%1$s` expanded to the project path
+* Automatic `-f %1$s` insertion and per-project `settings.xml` detection
+* Runs maven in-process via the plexus Launcher, and auto-detects the maven daemon (`mvnd`)
+* Parallel scheduled build queue with timeouts, interrupts and output archiving
+* Optional TLS proxy (Netty, port 8443) for intercepting/blocking artifact URLs
 
-It also supports some basic commands on stdin
+## Install
 
-* Command          Example                         Description
+After installing, set in your `.profile`:
 
-* ?                ?                       - Prints the help.
+> alias rvn='java -jar ~/.m2/repository/mofokom/rvn/1.3-SNAPSHOT/rvn-1.3-SNAPSHOT.jar'
 
-* !                !                       - Stop the current build. Leave the build queue in place
+Or run straight from source with JBang (pins the GraalVM 25.0.1 runtime the
+truffle dependency needs):
 
-* -                -                       - Hide the output.
+> ./rvn-jbang.sh
 
-* +                +                       - Show the output.
+Watching many repositories needs a higher inotify limit:
 
-* |                |                       - Show the last failed output.
+> echo fs.inotify.max_user_watches=524288 | sudo tee -a /etc/sysctl.conf && sudo sysctl -p
 
-* .                .                       - Repeat last change that triggered a build.
+## Commands
 
-* !!               !!                      - Stop the current build. Drain out the build queue
+Commands are entered on an interactive JLine prompt with staged tab
+completion: an empty line + TAB lists the groups and command names; typing a
+group lists its names; once a command identity is established (group + name,
+name or verb) arguments are completed — coordinates, build index numbers and
+watched paths. Coordinate arguments support regular expressions, so `:test:`,
+`mygroup:.*` or `.*::.*::.*` all work.
 
-* >                >                       - Show the failMap
+| Command | Example | Description |
+|---|---|---|
+| `?` | `?` | Print the help |
+| `help [group] [name]` | `help builds` | Print the help, optionally filtered by group and/or name |
+| `!` | `!` | Stop the current build, leave the queue in place |
+| `!!` | `!!` | Stop the current build and drain the queue |
+| `q` | `q` | Stop all builds and exit |
+| `[enter]` | | Proceed with all waiting builds |
+| `- {buildIndex}` | `- 1` | Hide the output |
+| `+ {buildIndex}` | `+ 1` | Show the output |
+| `_` | `_` | Show the last output, passed or failed |
+| `|` | `|` | Show the last failed output |
+| `>>` | `>>` | Dump the first entry in the fail map |
+| `>` | `>` | Show the fail map |
+| `>N` | `>1` | Show a fail map entry |
+| `\` | `\` | List the yet-to-build list |
+| `\\` | `\\` | Build everything in the yet-to-build list |
+| `#` | `#` | Build all projects outdated by hashes |
+| `##` | `##` | Clear all hashes |
+| `` ` `` | `` ` `` | Rebuild all projects in the fail map |
+| `.` | `.` | Repeat the last change that triggered a build |
+| `100 101` | `100 101 102` | Build projects by project number, in the given order |
+| `10-20` | `10-20` | Build a range of project numbers |
+| `~` | `~?:test:#` | List known project(s) matching a coordinate or path expression |
+| `~~` | `~~` | List unique most specific groups |
+| `&GAV` | `&:test: mygroup:` | Search dependents of a coordinate |
+| `%GAV` | `%:test: mygroup:` | Missing-dependency listing by coordinate |
+| `[GAV]` | `mygroup::` | Build the project(s) matching the coordinate — supports regexp |
+| `=` | `=:test:` | List the build commands matching a project |
+| path | `/path/to/pom.xml` | Build the project(s) at the given path — supports regexp |
+| path | `/tmp/to/fail.out` | Dump an output file to stdout |
+| `@` | `@` | Reload the configuration file and rescan the filesystem |
+| `@@` | `@@` | Show the configuration files |
+| `timeout {number} {buildIndex}` | `timeout 60 1` | Set the build timeout |
 
-* @                @                       - Reload the configuration file and rescan filesystem.
+## Configuration
 
-* `                `::test::                       - List know project(s) matching coordinate or path expression.
+The config file lives at `~/.m2/.rvn.json` and is generated on first run. It must be strict JSON (no comments, no `config =` assignment):
 
-* [groupId]::[artifactId]::[version]               ::test:: mygroup::                      - Builds the project(s) for the given coordinate(s). Supports regexp. e.g. .*::test::.* or ::test::
-
-* path             /path/to/pom.xml                        - Builds the project(s) for the given coordinate(s). Supports regexp.
-
-* path             /tmp/to/fail.out                        - Dump the file to stdout
-
-* timeout {number}                 timeout 60                      - Sets the maximum build timeout to 1 minute.
-
-Config file lives at ~/.m2/rvn.json
 ```
-config = {
+{
     "locations": [
         "/home/wozza/.m2/repository",
         "/code/captcha",
@@ -92,11 +136,24 @@ config = {
 }
 ```
 
-echo fs.inotify.max_user_watches=524288 | sudo tee -a /etc/sysctl.conf && sudo sysctl -p
+Global settings (`mvnCmd`, `mvnOpts`, `mvnArgs`, `javaHome`, `settings`,
+`timeout`, `batchWait`, `interrupt`, `daemon`, `showOutput`, `reuseOutput`)
+can each be given a default value and overridden per coordinate through their
+`*Map` equivalents (keyed by a coordinate regex).
 
-TODO: 
-- implement history
+## How it works
+
+* `PathWatcher` / `EventWatcher` — WatchService loop, debouncing filesystem events into NVV changes
+* `Project` + `PomParser` + `NvvResolver` + `NvvMatcher` — pom discovery, GAV resolution (properties, parents) and regex coordinate matching
+* `DependencyResolver` — builds the build order graph across all known projects and repo artifacts
+* `BuildQueue` — scheduled executor and semaphore-gated build queue
+* `ProcessRunner` + `BuildTask` — process spawning (or in-process daemon execution), environment setup, output redirection and archiving
+* `CommandLocator` / `CommandProcessor` / `Commands` — stdin command dispatch; coordinate-regex aware
+
+## TODO
+
 - only watch active deps in repo
-- check hash before acutally building in buildit
-- reload NVV path after building incase pom change
+- check hash before actually building in buildit
+- reload NVV path after building in case pom changed
 - remove config if .rvn config deleted
+- add command to show parent for

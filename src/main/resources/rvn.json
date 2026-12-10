@@ -1,13 +1,13 @@
-config = {
-    "showOutput" : true, // verbose process output
-    "reuseOutput" : false, //when hiding output write to same file, instead of random file
-    "!timeout": 280, // kill the process after seconds
-    "!batchWait": 6, // wait a few seconds for another change before building 
-    "!interrupt": true, // kill the proccess when there is a new change 
-    "!mvnOpts": "-Xms64m -Xmx256m", // MAVEN_OPTS system environment passed to process otherwise inherited
-    "!mvnArgs": "-Dmaven.surefire.debug -DforkMode=never", // any valid argument to maven
-    "!mvnCmd": "mvnDebug.cmd", //override the mvn command - automatically detects mvn.cmd on Microsoft
-    "daemon": true, //run maven in the same java process 
+{
+    "showOutput" : true, 
+    "reuseOutput" : false, 
+    "!timeout": 280, 
+    "!batchWait": 6, 
+    "!interrupt": true, 
+    "!mvnOpts": "-Xms64m -Xmx256m", 
+    "!mvnArgs": "-Dmaven.surefire.debug -DforkMode=never", 
+    "!mvnCmd": "mvnDebug.cmd", 
+    "daemon": true, 
     "locations": [
         "/home/wozza/.m2/repository",
         "/code/captcha",
@@ -19,7 +19,7 @@ config = {
             ".*"
         ],
         "excludes": [
-            ".*\\.nexus.*", ".*\\.index$", ".*target$", ".*org\\/.*", ".*\\.git$"
+            ".*.nexus.*", ".*.index$", ".*target$", ".*org/.*", ".*.git$"
         ]
     },
     "activeFiles": {

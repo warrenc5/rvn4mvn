@@ -1,6 +1,6 @@
-config = {
+{
     "timeout": 180,
-    "javaHome": "/usr/local/java/graalvm-ce-19.1.0",
+    "!javaHome": "/usr/local/java/graalvm-ce-java11-23.0.0-dev/",
     "showOutput": true,
     "mvnArgs": "-Dmaven.surefire.debug -DforkMode=never -DtrimStackTrace=false",
     "daemon": false,
