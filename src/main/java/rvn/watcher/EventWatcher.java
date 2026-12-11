@@ -1,4 +1,5 @@
 package rvn.watcher;
+import rvn.config.Config;
 import rvn.project.Project;
 import rvn.project.NVV;
 import rvn.build.BuildIt;
@@ -143,7 +144,7 @@ public class EventWatcher extends Thread implements Startable {
             updated = Rvn.getHasher().update(path);
         }
 
-        if (!immediate && Rvn.getConfigFactory().getConfig(nvv).ignore) {
+        if (!immediate && Config.getConfig(nvv).ignore) {
             log.info(
                     "ignored " + ANSI_CYAN + "{}" + ANSI_PURPLE + " {}" + ANSI_RESET,
                     nvv, path);

@@ -4,12 +4,14 @@ import rvn.project.NVV;
 import rvn.watcher.PathWatcher;
 import rvn.Rvn;
 import rvn.Globals;
+import rvn.repo.SettingsMirrors;
 import rvn.util.Ansi;
 
 import au.com.devnull.graalson.JsonObjectBindings;
 import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonReader;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileWriter;
@@ -23,12 +25,21 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Scanner;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.stream.Collectors;
@@ -44,6 +55,7 @@ import static rvn.Globals.baseConfig;
 import static rvn.Globals.buildArtifact;
 import static rvn.Globals.configFileNames;
 import static rvn.Globals.locations;
+import static rvn.Globals.repositoryRedirects;
 import static rvn.Globals.repositories;
 import static rvn.Globals.thenFinished;
 import static rvn.Globals.thenStarted;
@@ -80,6 +92,7 @@ public class ConfigFactory {
     }
 
     private Logger log = LoggerFactory.getLogger(this.getClass());
+    private static final Logger slog = LoggerFactory.getLogger(ConfigFactory.class);
 
     public List<String> optionalArray(Object v) {
         if (v instanceof List) {
@@ -92,7 +105,7 @@ public class ConfigFactory {
      * public List<String> asArray(Map v) { List<String> result = new.
      * ArrayList<>(); if (v.isArray() && !v.isEmpty()) { for (int i = 0; i <
      * v.size(); i++) { result.add((String) v.getSlot(i)); } } return result; }
-    
+
      */
     public Path loadConfiguration(Path path) {
         try {
@@ -116,15 +129,14 @@ public class ConfigFactory {
 
     public Config loadDefaultConfiguration() throws IOException, ScriptException, URISyntaxException {
         String base = System.getProperty("rvn.config", null);
-        String name = base + File.separatorChar + ".rvn.json";
-        ////System.out.println(System.getProperties().entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).collect(Collectors.joining("\n")));
+        ////System.out.println(System.getProperties().entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).collect(Collectors.joining(" ")));
         if (base == null || base.trim().length() == 0) {
-            base = System.getProperty("rvn.config", Globals.userHome + File.separatorChar + ".m2");
-            name = base + File.separatorChar + ".rvn.json";
-            log.info("system property ${rvn.config} not set defaulting to {}", name);
+            base = Globals.userHome + File.separatorChar + ".m2";
+            log.info("system property ${rvn.config} not set defaulting to {}", base);
         } else {
-            log.info("system property ${rvn.config} set {}, resolving {}", base, name);
+            log.info("system property ${rvn.config} set {}", base);
         }
+        String name = base + File.separatorChar + ".rvn.json";
 
         Globals.configs.add(Paths.get(name));
 
@@ -146,6 +158,12 @@ public class ConfigFactory {
             }
         });
 
+        // the default global config is the one at ~/.m2/.rvn.json - capture it
+        // explicitly rather than Globals.config, which is displaced by every
+        // subsequently loaded config
+        defaultConfig = loadedConfigs.getOrDefault(Paths.get(name).toAbsolutePath(), Globals.config);
+        // the global maven settings.xml mirrors act like "* -> *" redirects
+        SettingsMirrors.ingest(Paths.get(base, "settings.xml"));
         return Globals.config;
     }
 
@@ -172,7 +190,7 @@ public class ConfigFactory {
         pathWatcher.watch(configPath.toAbsolutePath().getParent());
         log.info("loading configuration " + ANSI_WHITE + "{}" + ANSI_RESET, configPath);
 
-        Reader scriptReader = Files.newBufferedReader(configPath);
+        Reader scriptReader = openConfigReader(configPath);
         JsonReader reader = Json.createReader(scriptReader);
         JsonObject jsonObject = reader.readObject();
         javax.script.Bindings result = (Bindings) new JsonObjectBindings(jsonObject);
@@ -181,6 +199,7 @@ public class ConfigFactory {
             result.put("projectCoordinates", nvv);
         }
         Config newConfig = buildConfiguration(configPath, result);
+        loadedConfigs.put(configPath.toAbsolutePath(), newConfig);
 
         if (nvv == null) {
             Globals.config = newConfig;
@@ -191,6 +210,51 @@ public class ConfigFactory {
 
         }
         return configPath;
+    }
+
+    private static final Pattern OLD_CONFIG_FORMAT = Pattern.compile("^\\s*config\\b", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Resolve a config file path entry - "~" expands to the user home
+     * directory, relative entries are resolved against the config file
+     * directory and normalised to absolute.
+     */
+    private static Path resolveConfigPath(String s, Path base) {
+        String expanded = s;
+        if (expanded.equals("~") || expanded.startsWith("~/")) {
+            expanded = System.getProperty("user.home") + expanded.substring(1);
+        }
+        Path p = Paths.get(expanded);
+        if (!p.isAbsolute()) {
+            p = base.resolve(p).normalize();
+        }
+        return p;
+    }
+
+    /**
+     * Open the config, sniffing the head with a Scanner for the legacy
+     * "config = { }" wrapper - warn but carry on using the config.
+     * Package private for testing.
+     */
+    Reader openConfigReader(Path configPath) throws IOException {
+        BufferedReader reader = Files.newBufferedReader(configPath);
+        reader.mark(64);
+        Scanner scanner = new Scanner(reader);
+        boolean oldFormat = scanner.hasNext() && OLD_CONFIG_FORMAT.matcher(scanner.next()).find();
+        reader.reset();
+        if (oldFormat) {
+            log.warn("{} uses the old config format - remove the \"config = { }\" wrapper", ANSI_WHITE + configPath + ANSI_RESET);
+            skipToEquals(reader);
+        }
+        return reader;
+    }
+
+    /** consume the legacy "config =" assignment prefix */
+    private static void skipToEquals(BufferedReader reader) throws IOException {
+        int c;
+        while ((c = reader.read()) != -1 && c != '=') {
+            // skip
+        }
     }
 
     private Config buildConfiguration(Path configPath, Map result) {
@@ -204,6 +268,7 @@ public class ConfigFactory {
             config.mvnArgsMap.remove(oNvv.get());
             config.timeoutMap.remove(oNvv.get());
             config.mvnCmdMap.remove(oNvv.get());
+            config.mavenHomeMap.remove(oNvv.get());
             config.javaHomeMap.remove(oNvv.get());
             config.interruptMap.remove(oNvv.get());
             config.settingsMap.remove(oNvv.get());
@@ -230,17 +295,35 @@ public class ConfigFactory {
 
         log.debug("{} {} because os.name={} override with mvnCmd: 'mvn' in config file", key, config.mvnCmd, System.getProperty("os.name"));
 
+        if (result.containsKey(key = "mavenHome")) {
+            // the maven home used for in-process (daemon) builds - classworlds
+            // configuration is read from ${maven.home}/bin/m2.conf
+            if (oNvv.isPresent()) {
+                config.mavenHomeMap.put(oNvv.get(), (String) result.get(key));
+            } else {
+                config.mavenHome = (String) result.get(key);
+            }
+            log.info("mavenHome {}", config.mavenHome);
+        }
+
         if (result.containsKey(key = "showOutput")) {
             config.showOutput = (Boolean) result.get(key);
             log.debug("{} {}", key, config.showOutput);
         }
         if (result.containsKey(key = "locations")) {
             List<String> v = (List) result.get(key);
-            locations.addAll(v.stream().filter(s -> !s.startsWith("!"))
-                    .collect(toList()));
+            Path base = configPath.toAbsolutePath().getParent();
+            List<String> resolved = v.stream().filter(s -> !s.startsWith("!")).map(s -> resolveConfigPath(s, base).toString()).collect(toList());
+            // a config file sitting at the root of a registered location
+            // overrides it - e.g. /media/work/.rvn.json replaces "/media/work/"
+            if (!resolved.isEmpty()) {
+                locations.removeIf(l -> Paths.get(l).toAbsolutePath().normalize().equals(base));
+            }
+            resolved.forEach(locations::add);
             log.debug("{} {}", key, locations);
         } else {
-            locations.add(System.getProperty("user.dir"));
+            // no locations in the config - default to the config file's own directory
+            locations.add(configPath.toAbsolutePath().getParent().toString());
         }
         if (result.containsKey(key = "repositories")) {
             List<String> v = (List) result.get(key);
@@ -248,7 +331,44 @@ public class ConfigFactory {
                     .collect(toList()));
             log.debug("{} {}", key, repositories);
         } else {
-            repositories.add(System.getProperty("user.home.dir")+"/.m2/repository");
+            repositories.add(Globals.userHome + File.separator + ".m2" + File.separator + "repository");
+        }
+        if (result.containsKey(key = "repositoryRedirects")) {
+            List<String> v = (List) result.get(key);
+            v.stream().filter(s -> !s.startsWith("!")).forEach(s -> {
+                String[] parts = s.split("->");
+                if (parts.length != 2) {
+                    log.warn("invalid repositoryRedirects entry '{}' - expected 'remoteRoot -> localRoot'", s);
+                    return;
+                }
+                String remote = parts[0].trim();
+                if (remote.equals("*")) {
+                    // wildcard: fall back to searching all configured repositories
+                    Globals.repositoryWildcardFallback = true;
+                    log.info("repository wildcard fallback enabled for {} repositories", repositories.size());
+                } else {
+                    Path local = resolveConfigPath(parts[1].trim(), configPath.toAbsolutePath().getParent());
+                    repositoryRedirects.put(remote, local);
+                    log.info("repository redirect {} -> {}", remote, local);
+                }
+            });
+        }
+
+        if (result.containsKey(key = "excludedLocations")) {
+            List<String> v = (List) result.get(key);
+            Path base = configPath.toAbsolutePath().getParent();
+            v.stream().filter(s -> !s.startsWith("!")).forEach(s -> {
+                if (s.startsWith("glob:")) {
+                    String[] parts = s.substring("glob:".length()).split(Pattern.quote(File.separator));
+                    Path pattern = Path.of(parts[0], Arrays.copyOfRange(parts, 1, parts.length));
+                    config.excludedLocations.add(pattern);
+                    log.debug("excluding location pattern " + ANSI_WHITE + "{}" + ANSI_RESET, pattern);
+                } else {
+                    Path p = resolveConfigPath(s, base);
+                    config.excludedLocations.add(p);
+                    log.debug("excluding location " + ANSI_WHITE + "{}" + ANSI_RESET, p);
+                }
+            });
         }
 
         if (result.containsKey(key = "watchDirectories")) {
@@ -460,6 +580,8 @@ public class ConfigFactory {
                 config.settings = v;
             }
             log.debug("{} {}", key, v);
+            // mirrors in a project settings.xml feed the proxy redirect state
+            SettingsMirrors.ingest(resolveConfigPath(v, configPath.toAbsolutePath().getParent()));
         }
 
         if (oNvv != null) {
@@ -477,10 +599,15 @@ public class ConfigFactory {
 
     public void findConfiguration(Path path) {
         log.trace("{}", path);
+        if (Config.isExcludedLocation(path)) {
+            log.debug("excluded location {}", path);
+            return;
+        }
         try {
             if (Files.isDirectory(path)) {
                 try (final Stream<Path> stream = Files.list(path)) {
                     stream.filter((child) -> pathWatcher.matchSafe(child))
+                            .filter(child -> !Config.isExcludedLocation(child))
                             .filter(s2 -> !s2.toString().contains("repository"))
                             .forEach(this::findConfiguration);
                 }
@@ -503,7 +630,11 @@ public class ConfigFactory {
     }
 
     public static boolean isConfigFile(Path path) {
-        Config config = getConfig(path); //FIXME should return global config?
+        // .lock.rvn build lock files are not configs - they merely end with .rvn
+        if (path.getFileName() != null && path.getFileName().toString().endsWith(Globals.lockFileName)) {
+            return false;
+        }
+        Config config = Config.getConfig(path); //FIXME should return global config?
         try {
             return (Files.exists(path) && config != null && Files.isSameFile(path, config.configPath))
                     || configFileNames.stream().filter(s -> path.toAbsolutePath().toString().endsWith(s)).findFirst().isPresent();
@@ -523,51 +654,22 @@ public class ConfigFactory {
         log.info("written new configuration to " + ANSI_WHITE + "{}" + ANSI_RESET, config);
     }
 
-    public Config getGlobalConfig() {
+    public static Config getGlobalConfig() {
         return Globals.config;
     }
 
-    public Config getConfig(String nvvMatch) {
-        var nvv = Globals.buildIndex.stream()
-                .filter(i -> project.matchNVV(i, nvvMatch)).findAny();
+    /** the default global config (e.g. ~/.m2/.rvn.json) - never displaced by discovered configs */
+    private static Config defaultConfig;
 
-        if (nvv.isPresent()) {
-            return this.getConfig(nvv.get());
-        } else {
-            log.warn("no config found for {}", nvvMatch);
-            return Globals.config;
-        }
+    public static Config getDefaultConfig() {
+        return defaultConfig;
     }
 
-    public Config getConfig(NVV nvv) {
-        Path path = buildArtifact.get(nvv);
-        if (path == null) {
-            return Globals.config;
-        }
-        return getConfig(path);
-    }
+    /** every loaded config, keyed by absolute config file path */
+    private static final Map<Path, Config> loadedConfigs = new LinkedHashMap<>();
 
-    public static Config getConfig(Path path) {
-        Path configPath = findMaximumPathMatch(path);
-        Config config = baseConfig.get(configPath);
-        if (config == null) {
-            return Globals.config;
-        } else {
-            //log.info("using config " + configPath.toString());
-            return config;
-        }
-    }
-
-    private static Path findMaximumPathMatch(Path path) {
-        int max = 0;
-        Path result = null;
-        for (Path key : baseConfig.keySet()) {
-            if (path.startsWith(key.getParent()) && key.getParent().toString().length() > max) {
-                result = key;
-                max = key.getParent().toString().length();
-            }
-        };
-        return result;
+    public static Config loadedConfigAt(Path configFile) {
+        return configFile == null ? null : loadedConfigs.get(configFile.toAbsolutePath());
     }
 
     public void reloadConfiguration() throws Exception {
@@ -619,7 +721,7 @@ public class ConfigFactory {
 
             if (!d.toFile().isDirectory() || d.toFile().isFile()) {
                 d = d.getParent();
-            } else 
+            } else
             try {
                 d = Path.of(".").toRealPath();
             } catch (IOException ex) {
@@ -636,8 +738,22 @@ public class ConfigFactory {
 
     public void scan() {
         log.info("scanning for projects");
-        locations.stream().map(Path::of)
-                .forEach(this::scan);
+        List<Path> roots = locations.stream().map(Path::of).collect(toList());
+        // one thread per location - each tree walk is independent
+        try (ExecutorService executor = Executors.newFixedThreadPool(Math.max(1, roots.size()))) {
+            List<Future<?>> futures = new ArrayList<>();
+            roots.forEach(p -> futures.add(executor.submit(() -> scan(p))));
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (ExecutionException ex) {
+                    log.warn("scan failed {}", ex.getMessage());
+                }
+            }
+        }
         if (!log.isDebugEnabled()) {
             log.info("adding projects");
         }
@@ -648,18 +764,56 @@ public class ConfigFactory {
         if (files == null) {
             return;
         }
+        // load any config file sitting directly under this directory first so
+        // its locations/excludedLocations are in effect for this traversal -
+        // otherwise the deferred watcher load races the walk
+        Arrays.stream(files)
+                .filter(f -> f.isFile() && configFileNames.contains(f.getName()))
+                .forEach(f -> {
+                    try {
+                        this.loadConfiguration(f.toPath());
+                    } catch (Exception ex) {
+                        log.warn("loading {} {}", f, ex.getMessage());
+                    }
+                });
         for (File file : files) {
             Path path = file.toPath();
+            if (Config.isExcludedLocation(path)) {
+                log.trace("excluded location {}", path);
+                continue;
+            }
             if (file.isDirectory() && pathWatcher.matchDirectories(path)) {
-                scan(file.toPath());
+                scan(path);
+            } else if (file.getName().equals(Globals.lockFileName)) {
+                removeStaleLock(path);
             } else if (pathWatcher.matchFiles(path)) {
                 if (Rvn.getConfigFactory().isConfigFile(file.toPath())) {
-                    Globals.configs.add(p);
+                    Globals.configs.add(path);
                 } else if (Project.isPom(file.toPath())) {
                     Globals.locations.add(file.getParentFile().getAbsolutePath());
-                    log.debug("adding project{}", file.getParent());
+                    log.trace("adding project {}", file.getParent());
                 }
             }
+        }
+    }
+
+    /**
+     * Remove a .lock.rvn left behind by a killed or crashed build - any lock
+     * older than this Rvn run's start time cannot belong to a build started
+     * by this process, so it is stale.
+     */
+    private void removeStaleLock(Path lockFile) {
+        try {
+            FileTime modified = Files.getLastModifiedTime(lockFile);
+            if (modified.toInstant().isBefore(Globals.startTime)) {
+                if (Files.deleteIfExists(lockFile)) {
+                    log.info("removed stale lock {}", ANSI_WHITE + lockFile + ANSI_RESET);
+                }
+            } else {
+                log.trace("lock {} created by this run", lockFile);
+            }
+        } catch (IOException ex) {
+            log.debug("removing stale lock {} - {}", lockFile, ex.getMessage());
         }
     }
 

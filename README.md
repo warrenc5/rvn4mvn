@@ -24,6 +24,9 @@ of the same artifact simultaneously.
 * Commands belong to groups (builds, outputs, projects, configs, helps) and can be invoked as group + name, e.g. `builds quit`
 * Runnable via JBang straight from source (`./rvn-jbang.sh`)
 * Generates a config file on first run and reloads it on demand (`@`)
+* Config hierarchy: a `.rvn.json` found anywhere under a watched location overrides the global config for its subtree
+* `excludedLocations` supports literal paths and ant-style globs (`glob:**/repository/**`) to keep the scan out of repository, backup and venv trees
+* Stale `.lock.rvn` files (older than the current run) are removed on startup; aborted builds clean up their lock on shutdown
 * Watches configured directories for `pom.xml` files with regex include/exclude matching on directories, files and GAV coordinates
 * Watches the `*.pom` files in `~/.m2/repository` — installing an artifact re-triggers builds of anything that depends on it
 * Interpolates properties and resolves parents when reading poms, matching coordinates with regexes (`.*::.*` etc)
@@ -140,6 +143,14 @@ Global settings (`mvnCmd`, `mvnOpts`, `mvnArgs`, `javaHome`, `settings`,
 `timeout`, `batchWait`, `interrupt`, `daemon`, `showOutput`, `reuseOutput`)
 can each be given a default value and overridden per coordinate through their
 `*Map` equivalents (keyed by a coordinate regex).
+
+In-process daemon builds (`daemon: true`) need the maven home for the
+plexus classworlds configuration — set `mavenHome` in the config (e.g.
+`~/.sdkman/candidates/maven/current`) or the `M2_HOME` environment variable.
+`excludedLocations` keeps the scan out of large trees — entries are literal
+paths (resolved against the config file directory) or `glob:` ant patterns
+(e.g. `glob:**/repository/**`, `glob:**/*backup*/**`). `followLinks` controls
+whether symbolic links are followed during the scan.
 
 ## How it works
 

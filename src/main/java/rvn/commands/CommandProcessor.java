@@ -20,6 +20,7 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.stream.StreamSupport;
+import org.jline.reader.EndOfFileException;
 import org.jline.reader.LineReader;
 import org.jline.reader.LineReaderBuilder;
 import org.jline.reader.ParsedLine;
@@ -196,6 +197,15 @@ public class CommandProcessor {
                         log.info("okay kill me");
                         System.exit(1);
                     }
+                } catch (EndOfFileException x) {
+                    // stdin closed - save the history, close the terminal and shut down
+                    log.info("end of input - shutting down");
+                    try {
+                        ((Closeable) iterator).close();
+                    } catch (IOException ex) {
+                        log.debug("closing terminal - {}", ex.getMessage());
+                    }
+                    System.exit(0);
                 } catch (Exception x) {
                     log.info("{} in cmd handler", x.getMessage());
                     log.warn("{}", x.getMessage(), x);

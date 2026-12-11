@@ -1,4 +1,5 @@
 package rvn.build;
+import rvn.config.Config;
 import rvn.project.DependencyResolver;
 import rvn.project.NVV;
 import rvn.Rvn;
@@ -57,7 +58,7 @@ class BuildQueue {
     }
 
     public synchronized void scheduleFuture(NVV nvv, boolean immediate) {
-        Duration batchWait = immediate ? Duration.ZERO : Rvn.getConfigFactory().getConfig(nvv).batchWaitMap.getOrDefault(nvv, config.batchWait);
+        Duration batchWait = immediate ? Duration.ZERO : Config.getConfig(nvv).batchWaitMap.getOrDefault(nvv, config.batchWait);
 
         futureMap.computeIfPresent(nvv, (nvv1, future) -> {
             Boolean interrupt = config.interruptMap.getOrDefault(nvv1, config.interrupt);

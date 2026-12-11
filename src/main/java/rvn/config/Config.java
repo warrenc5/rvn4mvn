@@ -10,13 +10,17 @@ import rvn.Rvn;
 import rvn.Globals;
 
 import static java.lang.Boolean.FALSE;
+import java.io.File;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.stream.Collectors;
@@ -28,12 +32,57 @@ import java.util.stream.Collectors;
 public class Config {
 
     private Logger log = LoggerFactory.getLogger(this.getClass());
+    private static final Logger slog = LoggerFactory.getLogger(Config.class);
 
     public static Config of(NVV nvv) {
-        return Rvn.getConfigFactory().getConfig(nvv);
+        return getConfig(nvv);
+    }
+
+    public static Config getConfig(String nvvMatch) {
+        var nvv = Globals.buildIndex.stream()
+                .filter(i -> Rvn.getProject().matchNVV(i, nvvMatch)).findAny();
+
+        if (nvv.isPresent()) {
+            return getConfig(nvv.get());
+        } else {
+            slog.warn("no config found for {}", nvvMatch);
+            return Globals.config;
+        }
+    }
+
+    public static Config getConfig(NVV nvv) {
+        Path path = Globals.buildArtifact.get(nvv);
+        if (path == null) {
+            return Globals.config;
+        }
+        return getConfig(path);
+    }
+
+    public static Config getConfig(Path path) {
+        Path configPath = findMaximumPathMatch(path);
+        Config config = configPath == null ? null : Globals.baseConfig.get(configPath);
+        if (config == null) {
+            return Globals.config;
+        } else {
+            //log.info("using config " + configPath.toString());
+            return config;
+        }
+    }
+
+    private static Path findMaximumPathMatch(Path path) {
+        int max = 0;
+        Path result = null;
+        for (Path key : Globals.baseConfig.keySet()) {
+            if (path.startsWith(key.getParent()) && key.getParent().toString().length() > max) {
+                result = key;
+                max = key.getParent().toString().length();
+            }
+        };
+        return result;
     }
 
     public String mvnCmd;
+    public String mavenHome;
     public Boolean showOutput = true;
     public Boolean interrupt;
     public String settings;
@@ -52,6 +101,7 @@ public class Config {
     public Map<NVV, String> lastCommand;
 
     public Map<NVV, String> mvnCmdMap;
+    public Map<NVV, String> mavenHomeMap;
     public Map<NVV, Duration> batchWaitMap;
     public Map<NVV, Duration> timeoutMap;
     public Map<NVV, Boolean> interruptMap;
@@ -72,6 +122,12 @@ public class Config {
     public List<String> matchArtifactExcludes;
     public Path configPath;
     public boolean followLinks;
+    public List<Path> excludedLocations = new ArrayList<>();
+
+    /** compiled ant patterns for excludedLocations entries containing glob characters */
+    private static final Map<Path, Pattern> excludedPatternCache = new java.util.concurrent.ConcurrentHashMap<>();
+    /** the file separator character escaped for use in a regex character class */
+    private static final String FS_CLASS = File.separatorChar == '\\' ? "\\\\" : String.valueOf(File.separatorChar);
 
     public Config(Path configPath) {
         this.configPath = configPath;
@@ -89,6 +145,7 @@ public class Config {
         env = new HashMap<>();
         lastCommand = new HashMap<>();
         mvnCmdMap = new HashMap<>();
+        mavenHomeMap = new HashMap<>();
         batchWaitMap = new HashMap<>();
         timeout = Duration.ofMinutes(2);
         timeoutMap = new HashMap<>();
@@ -102,14 +159,123 @@ public class Config {
         daemonMap = new HashMap<>();
         processPluginMap = new HashMap<>();
 
-        matchFileIncludes = new ArrayList<>(Globals.configFileNames);
+        matchFileIncludes = new ArrayList<>();
         matchFileExcludes = new ArrayList<>();
         matchDirIncludes = new ArrayList<>();
         matchDirExcludes = new ArrayList<>();
         matchArtifactIncludes = new ArrayList<>();
         matchArtifactExcludes = new ArrayList<>();
+        excludedLocations = new ArrayList<>();
 
         commands = new LinkedHashMap<>();
+    }
+
+    /**
+     * True when the path is (or is under) an excluded location of any config
+     * governing its hierarchy - excluded locations are resolved absolute at
+     * load time, relative entries being resolved against the config file
+     * directory.
+     */
+    /**
+     * Compile an ant style glob to an anchored regex - "*" and "?" match
+     * within a name segment, "**" crosses directory boundaries and
+     * "{a,b}" is alternation.
+     */
+    public static Pattern antToPattern(String ant) {
+        StringBuilder sb = new StringBuilder("^");
+        for (int i = 0; i < ant.length(); i++) {
+            char c = ant.charAt(i);
+            if (c == '*') {
+                if (i + 1 < ant.length() && ant.charAt(i + 1) == '*') {
+                    sb.append(".*");
+                    i++;
+                } else {
+                    sb.append("[^" + FS_CLASS + "]*");
+                }
+            } else if (c == '?') {
+                sb.append("[^" + FS_CLASS + "]");
+            } else if (c == '{') {
+                int end = ant.indexOf('}', i);
+                if (end < 0) {
+                    sb.append("\\{");
+                } else {
+                    sb.append("(?:");
+                    String[] alts = ant.substring(i + 1, end).split(",", -1);
+                    for (int j = 0; j < alts.length; j++) {
+                        sb.append(j > 0 ? "|" : "").append(Pattern.quote(alts[j]));
+                    }
+                    sb.append(')');
+                    i = end;
+                }
+            } else if (".^$|[]()+\\".indexOf(c) >= 0) {
+                sb.append('\\').append(c);
+            } else {
+                sb.append(c);
+            }
+        }
+        return Pattern.compile(sb.append('$').toString());
+    }
+
+    public static boolean isExcludedLocation(Path path) {
+        if (path == null) {
+            return false;
+        }
+        Path abs = path.toAbsolutePath().normalize();
+        List<Config> configs = configsFor(abs);
+        for (Path p = abs; p != null; p = p.getParent()) {
+            String s = p.toString();
+            for (Config config : configs) {
+                for (Path excluded : config.excludedLocations) {
+                    if (isGlob(excluded)) {
+                        Pattern pattern = excludedPatternCache.computeIfAbsent(excluded, e -> antToPattern(e.toString()));
+                        if (pattern.matcher(s).matches()) {
+                            return true;
+                        }
+                    } else if (p.startsWith(excluded)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** true when the excluded location is a glob pattern e.g. &#42;&#42;/repository/&#42;&#42; */
+    private static boolean isGlob(Path excluded) {
+        String s = excluded.toString();
+        return s.contains("*") || s.contains("?") || s.contains("{");
+    }
+
+    /**
+     * Additive configs for a path - the default global config plus the config
+     * file in each directory walking up the path hierarchy, nearest-first.
+     */
+    public static List<Config> configsFor(Path path) {
+        List<Config> configs = new ArrayList<>();
+        Set<Config> seen = new HashSet<>();
+        Config def = ConfigFactory.getDefaultConfig();
+        if (def != null && seen.add(def)) {
+            configs.add(def);
+        }
+        for (Path dir = path.toAbsolutePath().getParent(); dir != null; dir = dir.getParent()) {
+            for (String name : Globals.configFileNames) {
+                Config config = configAt(dir.resolve(name));
+                if (config != null && seen.add(config)) {
+                    configs.add(config);
+                }
+            }
+        }
+        return configs;
+    }
+
+    /** the loaded config for a config file path, or null */
+    private static Config configAt(Path configFile) {
+        Config config = ConfigFactory.loadedConfigAt(configFile);
+        if (config == null && Globals.config != null && Globals.config.configPath != null
+                && Globals.config.configPath.toAbsolutePath().equals(configFile.toAbsolutePath())) {
+            config = Globals.config;
+        }
+        return config;
     }
 
     public void addCommand(String projectKey, List<String> newCommandList) {
@@ -174,6 +340,7 @@ public class Config {
         sb.append(", matchArtifactIncludes=").append(matchArtifactIncludes);
         sb.append(", matchArtifactExcludes=").append(matchArtifactExcludes);
         sb.append(", configPath=").append(configPath);
+        sb.append(", excludedLocations=").append(excludedLocations);
         sb.append('}');
         return sb.toString();
     }

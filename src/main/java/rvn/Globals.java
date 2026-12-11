@@ -4,6 +4,8 @@ import rvn.repo.ProxyServer;
 import rvn.config.Config;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.FileTime;
@@ -11,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -32,6 +35,12 @@ public class Globals {
 
     public static Set<String> locations;
     public static Set<String> repositories;
+    /** lock files created by in-flight builds this run - cleaned up on shutdown */
+    public static Set<Path> lockFiles;
+    /** remote repository root -> local repository directory, used by the proxy to serve artifacts locally */
+    public static Map<String, Path> repositoryRedirects;
+    /** when true, any repository URL falls back to searching the configured repositories paths */
+    public static boolean repositoryWildcardFallback;
     public static List<Path> paths;
     public static List<NVV> buildIndex;
     public static List<NVV> index;
@@ -68,6 +77,8 @@ public class Globals {
 
     public static final String userHome = System.getProperty("user.home");
     public static final String lockFileName = ".lock.rvn";
+    /** when this Rvn run started - locks older than this are stale */
+    public static final Instant startTime = Instant.now();
     public static Path hashConfig = Paths.get(userHome + File.separator + ".m2" + File.separator + "rvn.hashes");
 
     public static Instant thenFinished = null; //TODO use map for concurrent builds
@@ -87,38 +98,82 @@ public class Globals {
         buildArtifact = new ConcurrentSkipListMap<NVV, Path>(buildArtifact); // FIXME: was LinkedHashMap<>
         repoArtifact = new ConcurrentSkipListMap<NVV, Path>(repoArtifact);
         projects = new ConcurrentHashMap<>(projects);
-        parent = new LinkedHashMap<>(parent);
+        parent = Collections.synchronizedMap(new LinkedHashMap<>(parent));
     }
 
     public static void init() {
         configs = new ConcurrentSkipListSet<>();
-        baseConfig = new HashMap<>();
-        agProjects = new HashSet<>();
-        properties = new HashMap<>();
+        baseConfig = new ConcurrentHashMap<>();
+        agProjects = new ConcurrentSkipListSet<>();
+        properties = new ConcurrentHashMap<>();
         locations = new ConcurrentSkipListSet<>();
         repositories = new ConcurrentSkipListSet<>();
-        projects = new HashMap<>();
-        parent = new HashMap<>();
-        buildArtifact = new LinkedHashMap<>();
-        //repoArtifact = new LinkedHashMap<>();
+        repositoryRedirects = new ConcurrentHashMap<>();
+        repositoryWildcardFallback = false;
+        projects = new ConcurrentHashMap<>();
+        parent = Collections.synchronizedMap(new LinkedHashMap<>());
+        buildArtifact = new ConcurrentSkipListMap<>();
         repoArtifact = new ConcurrentSkipListMap<NVV, Path>();
-        buildIndex = new ArrayList<>();
-        buildPaths = new LinkedHashMap<>();
+        buildIndex = new CopyOnWriteArrayList<>();
+        index = new CopyOnWriteArrayList<>();
+        buildPaths = new ConcurrentHashMap<>();
         toBuild = new CopyOnWriteArrayList<>();
-        lastBuild = new HashMap<>();
-        lastUpdate = new HashMap<>();
+        lastBuild = new ConcurrentHashMap<>();
+        lastUpdate = new ConcurrentHashMap<>();
 
-        processMap = new LinkedHashMap<>();
-        previousCmdIdx = new HashMap<>();
-        failMap = new LinkedHashMap<>();
+        processMap = new ConcurrentHashMap<>();
+        lockFiles = new ConcurrentSkipListSet<>();
+        previousCmdIdx = new ConcurrentHashMap<>();
+        // insertion ordered - dumpFirstFail takes the first entry; writes happen
+        // from multiple build threads so guard put/remove (iteration sites must
+        // synchronize on the map themselves)
+        failMap = Collections.synchronizedMap(new LinkedHashMap<>());
         futureMap = new ConcurrentHashMap<>();
 
-        lastCommand = new HashMap<>();
-        paths = new ArrayList<>();
-        logs = new ArrayList<>();
+        lastCommand = new ConcurrentHashMap<>();
+        paths = new CopyOnWriteArrayList<>();
+        logs = new CopyOnWriteArrayList<>();
         thenFinished = Instant.now();
         thenStarted = Instant.now();
-        history = new HashMap<>();
+        history = new ConcurrentHashMap<>();
+        Runtime.getRuntime().addShutdownHook(new Thread(Globals::cleanupBuilds, "rvn-build-cleanup"));
+    }
+
+    /**
+     * On JVM shutdown destroy any in-flight build processes and delete their
+     * .lock.rvn files so aborted builds (q, EOF, exit) don't leave locks
+     * behind. Kill -9 can't be trapped - those are swept by the stale lock
+     * removal on the next start up.
+     */
+    private static void cleanupBuilds() {
+        if (lockFiles != null) {
+            for (Path lockFile : lockFiles) {
+                try {
+                    if (Files.deleteIfExists(lockFile)) {
+                        System.err.println("removed lock file " + lockFile);
+                    }
+                } catch (IOException x) {
+                    System.err.println("deleting lock " + lockFile + " - " + x.getMessage());
+                }
+            }
+            lockFiles.clear();
+        }
+        if (processMap != null) {
+            try {
+                processMap.forEach((projectPath, p) -> {
+                    try {
+                        if (p != null && p.isAlive()) {
+                            p.descendants().forEach(ProcessHandle::destroyForcibly);
+                            p.destroyForcibly();
+                        }
+                    } catch (Exception x) {
+                        System.err.println("destroying build process - " + x.getMessage());
+                    }
+                });
+            } catch (Exception x) {
+                // processMap may be mutated concurrently while builds shut down
+            }
+        }
     }
 
 }

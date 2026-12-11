@@ -178,9 +178,12 @@ class BuildCommands {
             @Override
             public Boolean execute(String command) {
                 if (command.trim().equals("`")) {
-                    Globals.failMap.entrySet().stream().filter(e -> e.getValue() != null).forEach(e -> {
-                        Rvn.getBuildIt().build(e.getKey());
-                    });
+                    // synchronizedMap requires synchronizing on the map when iterating
+                    synchronized (Globals.failMap) {
+                        Globals.failMap.entrySet().stream().filter(e -> e.getValue() != null).forEach(e -> {
+                            Rvn.getBuildIt().build(e.getKey());
+                        });
+                    }
                     return TRUE;
                 }
                 return FALSE;

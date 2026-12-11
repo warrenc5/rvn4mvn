@@ -1,6 +1,8 @@
 //JAVA_OPTIONS --enable-native-access=ALL-UNNAMED -Djava.util.logging.config.file=src/main/resources/logging.properties
-//DEPS mobi.mofokom:graalson:1.0.7
+//DEPS mobi.mofokom:graalson:1.0.8-SNAPSHOT
 //DEPS org.jline:jline:3.30.17
+//DEPS org.jline:jline-terminal-jansi:3.30.17
+//DEPS org.jline:jline-terminal-jna:3.30.17
 //DEPS org.slf4j:slf4j-jdk14:2.0.7
 //DEPS org.slf4j:slf4j-api:2.0.7
 //DEPS org.bouncycastle:bcprov-jdk18on:1.78.1
@@ -159,7 +161,7 @@ public class Rvn extends Thread implements Startable {
                         Globals.configs.add(p);
                     } else {
                         getConfigFactory().scanForConfigs(p);
-                        log.info("adding {}", normalized);
+                        log.trace("adding {}", normalized);
                         Globals.locations.add(normalized.toString());
                     }
                 });
@@ -202,8 +204,19 @@ public class Rvn extends Thread implements Startable {
         getConfigFactory().loadDefaultConfiguration();
         getConfigFactory().addDefaultLocation();
 
-        getConfigFactory().scan();
-        project.updateIndex();
+        // scan the filesystem in the background so the user interface
+        // comes up immediately while projects are discovered
+        Thread scanner = tFactory.newThread(() -> {
+            try {
+                getConfigFactory().scan();
+                project.updateIndex();
+            } catch (Exception ex) {
+                logX(log, ex);
+            }
+        });
+        scanner.setName("rvn-scanner");
+        scanner.setDaemon(true);
+        scanner.start();
     }
 
     public Optional<String> getExtensionByStringHandling(String filename) {

@@ -203,15 +203,18 @@ class OutputCommands {
             @Override
             public Boolean execute(String command) {
                 if (command.equals(">>")) {
-                    failMap.entrySet().stream().findFirst().ifPresent(e -> {
-                        if (Files.exists(e.getValue())) {
-                            try {
-                                ctx.rvn().writeFileToStdout(e.getValue());
-                            } catch (Exception ex) {
-                                log.warn("dump first {}", ex.getMessage());
+                    // synchronizedMap requires synchronizing on the map when iterating
+                    synchronized (failMap) {
+                        failMap.entrySet().stream().findFirst().ifPresent(e -> {
+                            if (Files.exists(e.getValue())) {
+                                try {
+                                    ctx.rvn().writeFileToStdout(e.getValue());
+                                } catch (Exception ex) {
+                                    log.warn("dump first {}", ex.getMessage());
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                     return TRUE;
                 }
                 return FALSE;

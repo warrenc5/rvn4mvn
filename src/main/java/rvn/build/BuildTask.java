@@ -4,6 +4,7 @@ import rvn.util.Ansi;
 import rvn.config.Config;
 import rvn.Rvn;
 import rvn.Globals;
+import static rvn.util.Util.prettyDuration;
 
 import java.io.File;
 import java.io.IOException;
@@ -56,23 +57,26 @@ record BuildTask(NVV nvv, Config config, String commandFinal, List<String> filte
         Instant then = Instant.now();
         Process p = null;
         boolean timedOut = false;
+        boolean failed = false;
         Path lockFile = projectPath.getParent().resolve(Rvn.lockFileName);
         var timeout = config.timeoutMap.getOrDefault(nvv, config.timeout);
         final String[] filteredArgs = filtered.toArray(new String[filtered.size()]);
 
         try {
             lockFile = Files.createFile(lockFile);
+            Globals.lockFiles.add(lockFile);
         } catch (IOException ex) {
             log.error("{}", ex.getMessage());
         }
         try {
             Globals.thenStarted = Instant.now();
             if (daemon) {
-                log.info("running in process " + ANSI_WHITE + " {}" + ANSI_YELLOW + " {}" + ANSI_RESET, filtered, timeout);
+                log.info("running in process " + ANSI_WHITE + " {}" + ANSI_YELLOW + " {}" + ANSI_RESET, filtered, prettyDuration(timeout));
+                applyMavenHome(config.mavenHomeMap.getOrDefault(nvv, config.mavenHome));
                 archive = runner.redirectOutput(nvv, commandIndex, null);
                 exit = Launcher.mainWithExitCode(filteredArgs);
             } else {
-                log.info("spawning new process " + ANSI_BOLD + ANSI_WHITE + " {}" + ANSI_RESET + ANSI_YELLOW + " {}" + ANSI_RESET, filtered, timeout);
+                log.info("spawning new process " + ANSI_BOLD + ANSI_WHITE + " {}" + ANSI_RESET + ANSI_YELLOW + " {}" + ANSI_RESET, filtered, prettyDuration(timeout));
                 ProcessBuilder pb = new ProcessBuilder().directory(projectPath.getParent().toFile()).command(filteredArgs);
                 archive = runner.redirectOutput(nvv, commandIndex, pb);
                 configureEnvironment(pb);
@@ -88,13 +92,19 @@ record BuildTask(NVV nvv, Config config, String commandFinal, List<String> filte
             runner.stopProcess(p);
             throw new RuntimeException("build failed " + ex.getMessage(), ex);
         } catch (Exception ex) {
+            failed = true;
             log.error("build failed {}", ex.getMessage(), ex);
             throw new RuntimeException("build failed " + ex.getMessage(), ex);
             //result.completeExceptionally(ex);
         } finally {
+            // an exception in the try block leaves exit at 0 - don't report PASSED
+            if (failed) {
+                exit = 1;
+            }
             Path output = runner.archiveOutput(nvv, archive);
             try {
                 boolean deleted = Files.deleteIfExists(lockFile);
+                Globals.lockFiles.remove(lockFile);
                 log.info("lock file deleted {}", deleted);
             } catch (IOException ex) {
                 log.error(null, ex);
@@ -123,6 +133,33 @@ record BuildTask(NVV nvv, Config config, String commandFinal, List<String> filte
             Globals.thenFinished = Instant.now();
         }
         throw new RuntimeException("not performed");
+    }
+
+    /**
+     * The in-process maven Launcher needs its classworlds configuration -
+     * the mvn script supplies it via -Dclassworlds.conf=${MAVEN_HOME}/bin/
+     * m2.conf. Set the same system properties from the mavenHome config,
+     * falling back to the M2_HOME environment variable.
+     */
+    private static void applyMavenHome(String mavenHome) {
+        if (mavenHome == null || mavenHome.isBlank()) {
+            mavenHome = System.getenv("M2_HOME");
+        }
+        if (mavenHome == null || mavenHome.isBlank()) {
+            return;
+        }
+        String home = mavenHome.trim();
+        if (home.startsWith("~")) {
+            home = Globals.userHome + home.substring(1);
+        }
+        Path conf = Paths.get(home, "bin", "m2.conf");
+        if (!Files.exists(conf)) {
+            log.warn("mavenHome has no {} - falling back to maven on the PATH", conf);
+            return;
+        }
+        System.setProperty("maven.home", home);
+        System.setProperty("classworlds.conf", conf.toString());
+        log.debug("maven.home {} classworlds.conf {}", home, conf);
     }
 
     /**
@@ -164,6 +201,6 @@ record BuildTask(NVV nvv, Config config, String commandFinal, List<String> filte
      * The PASSED/FAILED/TIMEDOUT summary line for a finished build.
      */
     private void logSummary(int exit, boolean timedOut, Path output, Instant then) {
-        log.info((exit == 0 ? ANSI_GREEN : ANSI_RED) + "{} " + ANSI_CYAN + "{} " + ANSI_RESET + ((exit == 0) ? ANSI_GREEN : ANSI_RED) + (timedOut ? "TIMEDOUT" : (exit == 0 ? "PASSED" : "FAILED")) + " ({})" + ANSI_RESET + " with command " + ANSI_BOLD + ANSI_WHITE + "{}" + ANSI_RESET + ANSI_YELLOW + " {}" + ANSI_RESET + (exit == 0 ? ANSI_GREEN : ANSI_RED) + "\n{} " + ANSI_PURPLE + "\n{} {} {}" + ANSI_RESET, buildIndex.indexOf(nvv), nvv, exit, commandFinal, Duration.between(then, Instant.now()), output != null ? output : "", buildIndex.indexOf(nvv), nvv.path, (nvv.parent != null ? nvv.parent.path : ""));
+        log.info((exit == 0 ? ANSI_GREEN : ANSI_RED) + "{} " + ANSI_CYAN + "{} " + ANSI_RESET + ((exit == 0) ? ANSI_GREEN : ANSI_RED) + (timedOut ? "TIMEDOUT" : (exit == 0 ? "PASSED" : "FAILED")) + " ({})" + ANSI_RESET + " with command " + ANSI_BOLD + ANSI_WHITE + "{}" + ANSI_RESET + ANSI_YELLOW + " {}" + ANSI_RESET + (exit == 0 ? ANSI_GREEN : ANSI_RED) + "\n{} " + ANSI_PURPLE + "\n{} {} {}" + ANSI_RESET, buildIndex.indexOf(nvv), nvv, exit, commandFinal, prettyDuration(Duration.between(then, Instant.now())), output != null ? output : "", buildIndex.indexOf(nvv), nvv.path, (nvv.parent != null ? nvv.parent.path : ""));
     }
 }

@@ -36,7 +36,7 @@ public class NvvResolver {
                 resolveParent(parent.get());
                 nvv.parent = parent.get();
             } else {
-                log.debug("can't resolved parent {}", nvv.parent);
+                log.debug("can't resolve parent {}", nvv.parent);
             }
         }
     }

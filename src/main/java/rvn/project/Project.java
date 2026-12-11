@@ -217,7 +217,7 @@ public class Project {
 
         Stream<Node> stream = toStream(nodeList);
 
-        Config config = configFactory.getConfig(path);
+        Config config = Config.getConfig(path);
 
         if (config.processPluginMap.getOrDefault(nvv, Globals.config.processPlugin)) {
             nodeList = pomParser.plugins(xmlDocument);

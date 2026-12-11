@@ -123,7 +123,7 @@ public class PathWatcher extends Thread implements Startable {
             then = Instant.now();
         }
 
-        Config config = Rvn.getConfigFactory().getConfig(dir);
+        Config config = Config.getConfig(dir);
         List<LinkOption> option = new ArrayList<>();
         LinkOption[] linkOptions = new LinkOption[option.size()];
 
@@ -144,7 +144,11 @@ public class PathWatcher extends Thread implements Startable {
         try (Stream<Path> stream = Files.list(dir)) {
             //log.warning(dir + " " + stream.collect(toList()).toString());
             //Stream<Path> stream2 = Files.list(dir);
-            stream.filter(child -> (Files.isDirectory(child) || Files.isSymbolicLink(child)) && matchDirectories(child)).map(child -> {
+            // Files.isDirectory follows symlinks - a link to a file (or broken
+            // link) must not be recursed into; links are only followed when the
+            // context config has followLinks: true
+            stream.filter(child -> !(Files.isSymbolicLink(child) && !config.followLinks)
+                    && Files.isDirectory(child) && matchDirectories(child) && !Config.isExcludedLocation(child)).map(child -> {
                 if (Files.isSymbolicLink(child)) {// && !option.isEmpty()) {
                     log.warn("dir links {}  in {} use followLinks: true to follow", child, dir);
                     warn.set(true);
@@ -222,7 +226,12 @@ public class PathWatcher extends Thread implements Startable {
     }
 
     public void scan(Set<String> locations) throws IOException {
-        log.info("locations :{}", locations.toString().replace(',', '\n'));
+        if (log.isTraceEnabled()) {
+            // don't dump the whole array when it is huge
+            String dump = locations.size() <= 20 ? locations.toString().replace(',', '\n')
+                    : locations.size() + " locations: " + locations.stream().limit(20).collect(java.util.stream.Collectors.joining(", ", "[", ", ...]"));
+            log.trace("locations :{}", dump);
+        }
         locations.stream().forEach(configFactory::findConfiguration);
         if (!log.isDebugEnabled()) {
             log.info("searching for config");
@@ -279,10 +288,24 @@ public class PathWatcher extends Thread implements Startable {
     }
 
     public void registerPath(final Path path) {
-        log.debug("register path {}", path.toAbsolutePath());
+        log.trace("register path {}", path.toAbsolutePath());
+        if (Config.isExcludedLocation(path)) {
+            log.trace("excluded location {}", path);
+            return;
+        }
         try {
             log.trace("{}", path);
-            if (Files.isDirectory(path) || Files.isSymbolicLink(path)) {
+            // Files.isDirectory follows symlinks by default - only follow them
+            // when the context config for the path has followLinks: true,
+            // otherwise skip the link entirely
+            if (Files.isSymbolicLink(path)) {
+                Config config = Config.getConfig(path);
+                if (config == null || !config.followLinks) {
+                    log.trace("skipping link {} - followLinks not set", path);
+                    return;
+                }
+            }
+            if (Files.isDirectory(path)) {
                 if (path.endsWith("repository")) {
                     Rvn.getBuildIt().executor.submit(new Runnable() {
 
@@ -309,7 +332,7 @@ public class PathWatcher extends Thread implements Startable {
                     lastBuild.put(oNvv.get(), lastest.get());
                 }
             } else if (path.endsWith("pom.xml")) {
-                log.debug("pom {}", path);
+                log.debug("pom {}", ANSI_WHITE + path + ANSI_RESET);
                 Optional<NVV> oNvv = Rvn.getProject().processPom(path);
                 if (oNvv.isPresent()) {
                     Path parent = path.getParent();
@@ -359,30 +382,24 @@ public class PathWatcher extends Thread implements Startable {
     }
 
     public boolean matchDirectories(Path path) {
-        Config global = Rvn.getConfigFactory().getGlobalConfig();
-        Config config = Rvn.getConfigFactory().getConfig(path);
-
+        // additive includes/excludes from every config in the path hierarchy
         Set<String> matchIncludes = new HashSet<>();
         Set<String> matchExcludes = new HashSet<>();
-        if (global.matchDirIncludes != null) {
-            matchIncludes.addAll(global.matchDirIncludes);
-            matchIncludes.addAll(config.matchDirIncludes);
-        } else {
-            log.warn("dir includes is null, config error");
-        }
-        if (global.matchDirIncludes != null) {
-            matchExcludes.addAll(global.matchDirExcludes);
-            matchExcludes.addAll(config.matchDirExcludes);
-        } else {
-            log.warn("dir includes is null, config error");
-        }
+        Config.configsFor(path).forEach(config -> {
+            if (config.matchDirIncludes != null) {
+                matchIncludes.addAll(config.matchDirIncludes);
+            }
+            if (config.matchDirExcludes != null) {
+                matchExcludes.addAll(config.matchDirExcludes);
+            }
+        });
 
-        boolean match = this.matchDirectories(path, matchIncludes, matchExcludes);
-        return match;
+        return this.matchDirectories(path, matchIncludes, matchExcludes);
     }
 
     private boolean matchDirectories(Path path, Set<String> matchIncludes, Set<String> matchExcludes) {
-        boolean matchInclude = matchIncludes.stream().filter(s -> this.matchSafe(path, s)).findFirst().isPresent(); // FIXME: absolutely
+        boolean matchInclude = matchIncludes.isEmpty()
+                || matchIncludes.stream().filter(s -> this.matchSafe(path, s)).findFirst().isPresent(); // empty includes means no constraint
         boolean matchExclude = matchExcludes.stream().filter(s -> this.matchSafe(path, s)).findFirst().isPresent(); // FIXME: absolutely
         log.trace("{} {} {}", path, matchInclude, matchExclude);
 
@@ -392,7 +409,10 @@ public class PathWatcher extends Thread implements Startable {
     public boolean matchSafe(Path child) {
         boolean match = ((Files.isDirectory(child) || Files.isSymbolicLink(child)) && matchDirectories(child))
                 || (Files.isRegularFile(child) && matchFiles(child));
-        log.debug("{} {}", child, match);
+        if (match) {
+            // slf4j TRACE maps to JUL FINEST - only log matches, at the lowest level
+            log.trace("match {}", child);
+        }
         return match;
     }
 
@@ -421,15 +441,18 @@ public class PathWatcher extends Thread implements Startable {
 
     public boolean matchFiles(Path path) {
 
-        Config global = Rvn.getConfigFactory().getGlobalConfig();
-        Config config = Rvn.getConfigFactory().getConfig(path);
-
+        // additive includes/excludes from the default global config and every
+        // config in the path hierarchy
         Set<String> matchFileIncludes = new HashSet<>();
         Set<String> matchFileExcludes = new HashSet<>();
-        matchFileIncludes.addAll(global.matchFileIncludes);
-        matchFileIncludes.addAll(config.matchFileIncludes);
-        matchFileExcludes.addAll(global.matchFileExcludes);
-        matchFileExcludes.addAll(config.matchFileExcludes);
+        Config.configsFor(path).forEach(config -> {
+            if (config.matchFileIncludes != null) {
+                matchFileIncludes.addAll(config.matchFileIncludes);
+            }
+            if (config.matchFileExcludes != null) {
+                matchFileExcludes.addAll(config.matchFileExcludes);
+            }
+        });
 
         boolean matchIncludes = Rvn.getConfigFactory().isConfigFile(path)
                 || matchFileIncludes.isEmpty() || matchFileIncludes.stream().filter(s -> this.matchSafe(path, s)).findFirst().isPresent(); // FIXME: absolutely

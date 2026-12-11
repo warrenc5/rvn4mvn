@@ -39,7 +39,7 @@ public class NvvMatcher {
     }
 
     public boolean matchNVV(NVV nvv) {
-        Config config = Rvn.getConfigFactory().getConfig(nvv);
+        Config config = Config.getConfig(nvv);
 
         boolean matchIncludes = config.matchArtifactIncludes.isEmpty() || config.matchArtifactIncludes.stream().filter(s -> matchSafe(nvv, s)).findFirst().isPresent();
 

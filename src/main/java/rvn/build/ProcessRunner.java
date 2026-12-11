@@ -3,6 +3,7 @@ import rvn.project.NVV;
 import rvn.config.Config;
 import rvn.Rvn;
 import rvn.Globals;
+import rvn.repo.SettingsMirrors;
 import rvn.util.Ansi;
 
 import java.io.File;
@@ -94,7 +95,7 @@ class ProcessRunner {
 
     CompletableFuture<Boolean> doBuild(NVV nvv, String command, Path projectPath) {
         CompletableFuture<Boolean> result = new CompletableFuture<>();
-        Config config = Rvn.getConfigFactory().getConfig(nvv);
+        Config config = Config.getConfig(nvv);
         String mvnOpts = config.mvnOptsMap.getOrDefault(nvv, Globals.config.mvnOpts);
         String javaHome = config.javaHomeMap.getOrDefault(nvv, Globals.config.javaHome);
         String mvn = "mvn ";
@@ -162,9 +163,13 @@ class ProcessRunner {
         if (settings != null) {
             log.info("{}", settings);
             Path settingsPath = projectPath.getParent().resolve(Paths.get(settings));
-            if (command.startsWith(mvn) && Files.exists(settingsPath)) {
-                filtered.add(1, "-s");
-                filtered.add(2, settingsPath.toAbsolutePath().toString());
+            if (Files.exists(settingsPath)) {
+                // project settings.xml mirrors feed the proxy redirect state
+                SettingsMirrors.ingest(settingsPath.toAbsolutePath());
+                if (command.startsWith(mvn)) {
+                    filtered.add(1, "-s");
+                    filtered.add(2, settingsPath.toAbsolutePath().toString());
+                }
             } else {
                 log.warn("settings {} does not exist", settings);
             }
@@ -215,7 +220,7 @@ class ProcessRunner {
     }
 
     void stopProcess(Process p) {
-        //FIXME: java9  
+        //FIXME: java9
         boolean java9 = true;
         if (p == null) {
             log.error("process was null");
@@ -308,7 +313,10 @@ class ProcessRunner {
 
     private void detectMavenDaemon() {
         try {
-            new ProcessBuilder("mvnd", "--status").start().onExit().handle((p, t) -> {
+            new ProcessBuilder("mvnd", "--status")
+            .start()
+            .onExit()
+            .handle((p, t) -> {
                 if (p.exitValue() == 0) {
                     log.info(ANSI_BOLD + ANSI_YELLOW + "maven daemon mvnd detected, using" + ANSI_RESET);
                     haveMvnD = true;
@@ -318,7 +326,7 @@ class ProcessRunner {
                 return false;
             });
         } catch (IOException ex) {
-            LoggerFactory.getLogger(ProcessRunner.class).error(null, ex);
+            log.error(ex.getMessage(), ex);
         }
 
     }

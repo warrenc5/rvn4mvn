@@ -13,6 +13,8 @@
         "/code/captcha",
         "/code/rvn"
     ],
+    "excludedLocations": [
+    ],
 
     "watchDirectories": {
         "includes": [

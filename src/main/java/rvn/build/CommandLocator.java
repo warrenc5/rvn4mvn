@@ -1,4 +1,5 @@
 package rvn.build;
+import rvn.config.Config;
 import rvn.project.ImportFinder;
 import rvn.project.NVV;
 import rvn.Rvn;
@@ -73,7 +74,7 @@ class CommandLocator {
                 return commandList;
             }
         }
-        Map<String, List<String>> commands = Rvn.getConfigFactory().getConfig(nvv).commands;
+        Map<String, List<String>> commands = Config.getConfig(nvv).commands;
         commandList = commands.entrySet().stream().
                 filter(e -> !e.getKey().equals("::"))
                 .filter(e -> commandMatch(e.getKey(), nvv, path))

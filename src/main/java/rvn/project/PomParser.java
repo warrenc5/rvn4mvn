@@ -163,7 +163,7 @@ public class PomParser {
     }
 
     public NVV processDependency(Node n, NVV proj) {
-        Config config = Rvn.getConfigFactory().getConfig(proj);
+        Config config = Config.getConfig(proj);
 
         if (!config.processPluginMap.getOrDefault(proj, Globals.config.processPlugin) && n.getParentNode().getParentNode().getNodeName().equals("plugin")) {
             return null;
