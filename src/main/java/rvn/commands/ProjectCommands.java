@@ -215,9 +215,11 @@ class ProjectCommands {
 
             @Override
             public Boolean execute(String command) {
-                    if (command.startsWith("~") && !command.startsWith("~~")) {
+                    // accept "listProjects <expr>" as well as "~<expr>"
+                    String cmd = matchesNameForm(command) ? "~" + normalize(command) : command;
+                    if (cmd.startsWith("~") && !cmd.startsWith("~~")) {
                         ctx.project().updateIndex();
-                        String re = command.substring(1);
+                        String re = cmd.substring(1);
                         if (re.toString().isBlank()) {
                             re = ".*";
                         }

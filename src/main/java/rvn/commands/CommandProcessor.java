@@ -141,10 +141,17 @@ public class CommandProcessor {
         log.info(ANSI_YELLOW + "{}" + ANSI_RESET + " last build finished " + ANSI_YELLOW + "{}" + ANSI_RESET + " ago. last build started " + ANSI_YELLOW + "{}" + ANSI_RESET + " ago.",
                 LocalTime.now(), prettyDuration(Duration.between(thenFinished, Instant.now())), prettyDuration(Duration.between(thenStarted, Instant.now())));
 
-        Optional<Boolean> handled = commandHandlers.stream().map(
-                c -> c.apply(command)
-        )
-                .filter(b -> Boolean.TRUE.equals(b)).findFirst();
+        // an exact "name args" invocation wins over loose regex matchers
+        // (e.g. "listProjects .*:jdocbook" is not a coordinate command)
+        Optional<Boolean> handled = commandHandlers.stream()
+                .filter(c -> c.matchesNameForm(command))
+                .map(c -> c.apply(command))
+                .filter(b -> Boolean.TRUE.equals(b))
+                .findFirst()
+                .or(() -> commandHandlers.stream().map(
+                        c -> c.apply(command)
+                )
+                        .filter(b -> Boolean.TRUE.equals(b)).findFirst());
         if (handled.isPresent()) {
             if (handled.get().booleanValue()) {
                 log.info("{}", (char) (new Random().nextInt(5) + 1));

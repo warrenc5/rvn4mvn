@@ -138,6 +138,8 @@ public class ConfigFactory {
         }
         String name = base + File.separatorChar + ".rvn.json";
 
+        globalConfigPath = Paths.get(name).toAbsolutePath();
+
         Globals.configs.add(Paths.get(name));
 
         Globals.configs.forEach(path -> {
@@ -202,8 +204,15 @@ public class ConfigFactory {
         loadedConfigs.put(configPath.toAbsolutePath(), newConfig);
 
         if (nvv == null) {
-            Globals.config = newConfig;
-            log.info("global configuration " + ANSI_WHITE + "{}" + ANSI_RESET, configPath);
+            if (Globals.config == null) {
+                // the first non-project config loaded is the global config -
+                // later ones (e.g. a scanned directory's .rvn.json) must not
+                // clobber it or the :: default build commands are lost
+                Globals.config = newConfig;
+                log.info("global configuration " + ANSI_WHITE + "{}" + ANSI_RESET, configPath);
+            } else {
+                log.debug("non-project configuration {}", configPath);
+            }
         } else {
             log.info("project configuration " + ANSI_WHITE + "{} {}" + ANSI_RESET, configPath, nvv);
             Globals.baseConfig.put(configPath, newConfig);
@@ -257,10 +266,39 @@ public class ConfigFactory {
         }
     }
 
+    /**
+     * The nearest ancestor directory config of the given config file, falling
+     * back to the global config (~/.m2/.rvn.json) as the root of the chain.
+     */
+    private Config parentConfigOf(Path configPath) {
+        Path self = configPath.toAbsolutePath().normalize();
+        for (Path dir = self.getParent(); dir != null; dir = dir.getParent()) {
+            for (String name : Globals.configFileNames) {
+                Config config = loadedConfigs.get(dir.resolve(name));
+                if (config != null && !config.configPath.toAbsolutePath().normalize().equals(self)) {
+                    return config;
+                }
+            }
+        }
+        Config global = Globals.config;
+        if (global != null && global.configPath != null
+                && !global.configPath.toAbsolutePath().normalize().equals(self)) {
+            return global;
+        }
+        return null;
+    }
+
     private Config buildConfiguration(Path configPath, Map result) {
         Optional<NVV> oNvv = Optional.ofNullable((NVV) result.get("projectCoordinates"));
 
         Config config = new Config(configPath);
+
+        // inherit defaults from the nearest ancestor config - the file's own
+        // keys override below
+        Config parent = parentConfigOf(configPath);
+        if (parent != null) {
+            config.inheritFrom(parent);
+        }
 
         //TODO merge
         if (oNvv.isPresent()) {
@@ -311,16 +349,21 @@ public class ConfigFactory {
             log.debug("{} {}", key, config.showOutput);
         }
         if (result.containsKey(key = "locations")) {
-            List<String> v = (List) result.get(key);
-            Path base = configPath.toAbsolutePath().getParent();
-            List<String> resolved = v.stream().filter(s -> !s.startsWith("!")).map(s -> resolveConfigPath(s, base).toString()).collect(toList());
-            // a config file sitting at the root of a registered location
-            // overrides it - e.g. /media/work/.rvn.json replaces "/media/work/"
-            if (!resolved.isEmpty()) {
-                locations.removeIf(l -> Paths.get(l).toAbsolutePath().normalize().equals(base));
+            if (!Globals.cliLocations.isEmpty() && configPath.toAbsolutePath().equals(globalConfigPath)) {
+                // CLI directory args override the global config locations
+                log.info("ignoring global config locations - overridden by command line args {}", Globals.cliLocations);
+            } else {
+                List<String> v = (List) result.get(key);
+                Path base = configPath.toAbsolutePath().getParent();
+                List<String> resolved = v.stream().filter(s -> !s.startsWith("!")).map(s -> resolveConfigPath(s, base).toString()).collect(toList());
+                // a config file sitting at the root of a registered location
+                // overrides it - e.g. /media/work/.rvn.json replaces "/media/work/"
+                if (!resolved.isEmpty()) {
+                    locations.removeIf(l -> Paths.get(l).toAbsolutePath().normalize().equals(base));
+                }
+                resolved.forEach(locations::add);
+                log.debug("{} {}", key, locations);
             }
-            resolved.forEach(locations::add);
-            log.debug("{} {}", key, locations);
         } else {
             // no locations in the config - default to the config file's own directory
             locations.add(configPath.toAbsolutePath().getParent().toString());
@@ -660,6 +703,8 @@ public class ConfigFactory {
 
     /** the default global config (e.g. ~/.m2/.rvn.json) - never displaced by discovered configs */
     private static Config defaultConfig;
+    /** absolute path of the global config file - its locations are overridden by CLI directory args */
+    private static Path globalConfigPath;
 
     public static Config getDefaultConfig() {
         return defaultConfig;

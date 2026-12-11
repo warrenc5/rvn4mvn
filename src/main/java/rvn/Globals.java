@@ -34,6 +34,8 @@ import java.util.concurrent.Future;
 public class Globals {
 
     public static Set<String> locations;
+    /** directory arguments passed on the command line - when non empty these override the config locations */
+    public static Set<String> cliLocations;
     public static Set<String> repositories;
     /** lock files created by in-flight builds this run - cleaned up on shutdown */
     public static Set<Path> lockFiles;
@@ -107,6 +109,7 @@ public class Globals {
         agProjects = new ConcurrentSkipListSet<>();
         properties = new ConcurrentHashMap<>();
         locations = new ConcurrentSkipListSet<>();
+        cliLocations = new ConcurrentSkipListSet<>();
         repositories = new ConcurrentSkipListSet<>();
         repositoryRedirects = new ConcurrentHashMap<>();
         repositoryWildcardFallback = false;

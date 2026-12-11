@@ -23,8 +23,9 @@ of the same artifact simultaneously.
 * Interactive JLine prompt: staged tab completion (groups, then names, then arguments), command history (`~/.rvn.history`) and ANSI highlighting
 * Commands belong to groups (builds, outputs, projects, configs, helps) and can be invoked as group + name, e.g. `builds quit`
 * Runnable via JBang straight from source (`./rvn-jbang.sh`)
+* Runnable as a GraalVM native image binary (`./build.sh` → `./rvn`)
 * Generates a config file on first run and reloads it on demand (`@`)
-* Config hierarchy: a `.rvn.json` found anywhere under a watched location overrides the global config for its subtree
+* Config hierarchy: a `.rvn.json` found anywhere under a watched location overrides the global config for its subtree — configs inherit from their nearest ancestor config, rooted at the global `~/.m2/.rvn.json`, with the config file's own keys taking precedence
 * `excludedLocations` supports literal paths and ant-style globs (`glob:**/repository/**`) to keep the scan out of repository, backup and venv trees
 * Stale `.lock.rvn` files (older than the current run) are removed on startup; aborted builds clean up their lock on shutdown
 * Watches configured directories for `pom.xml` files with regex include/exclude matching on directories, files and GAV coordinates
@@ -47,6 +48,11 @@ Or run straight from source with JBang (pins the GraalVM 25.0.1 runtime the
 truffle dependency needs):
 
 > ./rvn-jbang.sh
+
+Or build a self-contained native image with GraalVM (requires the GraalVM
+native-image toolchain):
+
+> ./build.sh
 
 Watching many repositories needs a higher inotify limit:
 
@@ -98,7 +104,7 @@ watched paths. Coordinate arguments support regular expressions, so `:test:`,
 
 ## Configuration
 
-The config file lives at `~/.m2/.rvn.json` and is generated on first run. It must be strict JSON (no comments, no `config =` assignment):
+The config file lives at `~/.m2/.rvn.json` and is generated on first run. It must be strict JSON (no comments); the legacy `config = { }` wrapper is still accepted with a warning to remove it:
 
 ```
 {

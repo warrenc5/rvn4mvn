@@ -88,9 +88,11 @@ class ConfigCommands {
 
             @Override
             public Boolean execute(String command) {
-            if (command.startsWith("=")) {
+                // accept "listCommands <arg>" as well as "=<arg>"
+            String command1 = matchesNameForm(command) ? "=" + normalize(command) : command;
+            if (command1.startsWith("=")) {
                 Config config = null;
-                String arg = command.substring(1);
+                String arg = command1.substring(1);
                 try {
                     int index = Integer.parseInt(arg);
                     NVV project = Globals.buildIndex.get(index);

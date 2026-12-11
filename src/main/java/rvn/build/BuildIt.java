@@ -96,7 +96,12 @@ public class BuildIt extends Thread implements Startable {
         if (command.equals("-")) {
             command = lastCommand.get(nvv);
             if (command == null) {
-                command = locateCommand(nvv, null).iterator().next();
+                List<String> located = locateCommand(nvv, null);
+                if (located.isEmpty()) {
+                    log.warn("no commands for {} - add buildCommands to the config", nvv);
+                    return;
+                }
+                command = located.iterator().next();
             }
         } else {
             lastCommand.put(nvv, command);

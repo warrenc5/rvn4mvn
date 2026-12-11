@@ -1,2 +1,2 @@
-JAVA_HOME=~/.sdkman/candidates/java/22.3.1.r11-grl/ mvn -Pnative install  -Dmaven.test.skip
+JAVA_HOME=~/.sdkman/candidates/java/25.0.1-graal/ mvn -Pnative clean install -Dmaven.test.skip
 cp target/rvn rvn

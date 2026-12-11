@@ -45,6 +45,11 @@ public class ProxyServer implements Startable {
     }
 
     public void start() throws Exception {
+        // native image: register BC explicitly so netty's SelfSignedCertificate
+        // can generate a cert (reflection based provider discovery fails there)
+        if (java.security.Security.getProvider("BC") == null) {
+            java.security.Security.addProvider(new org.bouncycastle.jce.provider.BouncyCastleProvider());
+        }
         SelfSignedCertificate ssc = new SelfSignedCertificate();
         SslContext sslCtx = SslContext.newServerContext(ssc.certificate(), ssc.privateKey());
 

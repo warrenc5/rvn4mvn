@@ -121,6 +121,8 @@ public class Config {
     public List<String> matchArtifactIncludes;
     public List<String> matchArtifactExcludes;
     public Path configPath;
+    /** the ancestor config this one inherits defaults from - null for the root */
+    public Config parent;
     public boolean followLinks;
     public List<Path> excludedLocations = new ArrayList<>();
 
@@ -168,6 +170,56 @@ public class Config {
         excludedLocations = new ArrayList<>();
 
         commands = new LinkedHashMap<>();
+    }
+
+    /**
+     * Seed this config's defaults from an ancestor config - values explicitly
+     * set in this config's file override during buildConfiguration. Maps and
+     * pattern lists are merged additively.
+     */
+    public void inheritFrom(Config parent) {
+        this.parent = parent;
+        this.mvnCmd = parent.mvnCmd;
+        this.mavenHome = parent.mavenHome;
+        this.showOutput = parent.showOutput;
+        this.interrupt = parent.interrupt;
+        this.settings = parent.settings;
+        this.reuseOutput = parent.reuseOutput;
+        this.daemon = parent.daemon;
+        this.processPlugin = parent.processPlugin;
+        this.mvnOpts = parent.mvnOpts;
+        this.javaHome = parent.javaHome;
+        this.mvnArgs = parent.mvnArgs;
+        this.batchWait = parent.batchWait;
+        this.timeout = parent.timeout;
+        this.ignore = parent.ignore;
+        this.followLinks = parent.followLinks;
+
+        this.env.putAll(parent.env);
+        parent.commands.forEach(this::addCommand);
+        parent.mvnCmdMap.forEach(this.mvnCmdMap::put);
+        parent.mavenHomeMap.forEach(this.mavenHomeMap::put);
+        parent.batchWaitMap.forEach(this.batchWaitMap::put);
+        parent.timeoutMap.forEach(this.timeoutMap::put);
+        parent.interruptMap.forEach(this.interruptMap::put);
+        parent.settingsMap.forEach(this.settingsMap::put);
+        parent.mvnOptsMap.forEach(this.mvnOptsMap::put);
+        parent.javaHomeMap.forEach(this.javaHomeMap::put);
+        parent.mvnArgsMap.forEach(this.mvnArgsMap::put);
+        parent.reuseOutputMap.forEach(this.reuseOutputMap::put);
+        parent.showOutputMap.forEach(this.showOutputMap::put);
+        parent.daemonMap.forEach(this.daemonMap::put);
+        parent.processPluginMap.forEach(this.processPluginMap::put);
+
+        this.matchFileIncludes.addAll(parent.matchFileIncludes);
+        this.matchFileExcludes.addAll(parent.matchFileExcludes);
+        this.matchDirIncludes.addAll(parent.matchDirIncludes);
+        this.matchDirExcludes.addAll(parent.matchDirExcludes);
+        this.matchArtifactIncludes.addAll(parent.matchArtifactIncludes);
+        this.matchArtifactExcludes.addAll(parent.matchArtifactExcludes);
+        this.excludedLocations.addAll(parent.excludedLocations);
+
+        log.debug("inheriting from {} {}", parent.configPath, parent);
     }
 
     /**

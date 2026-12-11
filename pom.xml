@@ -230,7 +230,7 @@
                             </execution>
                         </executions>
                         <configuration>
-                            <buildArgs>-H:+ReportExceptionStackTraces -H:ResourceConfigurationResources=resources.json -H:JNIConfigurationResources=jni.json --language:js --report-unsupported-elements-at-runtime -H:IncludeResourceBundles=com.sun.org.apache.xml.internal.res.XMLErrorResources</buildArgs>
+                            <buildArgs>-H:+ReportExceptionStackTraces -H:ResourceConfigurationResources=resources.json -H:JNIConfigurationResources=jni.json --initialize-at-build-time=org.slf4j --initialize-at-build-time=org.bouncycastle --report-unsupported-elements-at-runtime -H:IncludeResourceBundles=com.sun.org.apache.xml.internal.res.XMLErrorResources</buildArgs>
                             <imageName>rvn</imageName>
                         </configuration>
                     </plugin>

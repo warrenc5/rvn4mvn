@@ -51,7 +51,38 @@ public abstract class CommandHandler {
         if (verb != null && cmd.equalsIgnoreCase(verb)) {
             return true;
         }
+        if (matchesNameForm(cmd)) {
+            return true;
+        }
         return startsWithGroupThenName(cmd);
+    }
+
+    /** true when the command is invoked by its name, e.g. "listProjects .*:jdocbook" */
+    public boolean matchesNameForm(String command) {
+        if (name == null || name.isEmpty() || command == null) {
+            return false;
+        }
+        String cmd = command.trim();
+        int sp = cmd.indexOf(' ');
+        String first = sp < 0 ? cmd : cmd.substring(0, sp);
+        return first.equalsIgnoreCase(name);
+    }
+
+    /**
+     * When the command is invoked as "name args" returns the arguments after
+     * the name, otherwise the command itself - execute can then treat both
+     * invocation forms uniformly.
+     */
+    public String normalize(String command) {
+        if (command == null) {
+            return null;
+        }
+        String cmd = command.trim();
+        if (!matchesNameForm(cmd)) {
+            return command;
+        }
+        int sp = cmd.indexOf(' ');
+        return sp < 0 ? "" : cmd.substring(sp + 1).trim();
     }
 
     /** true when the command starts with the group and the next word is the name */

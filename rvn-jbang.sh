@@ -7,4 +7,4 @@ PATH=$JAVA_HOME/bin:$JBANG_HOME/bin:$PATH
 export PATH
 #--offline
 SRC=src/main/java
-jbang --fresh --quiet --sources $SRC ${SRC}/rvn/Rvn.java $PWD $@
+jbang --fresh --quiet --sources $SRC ${SRC}/rvn/Rvn.java $@

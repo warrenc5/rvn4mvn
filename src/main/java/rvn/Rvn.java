@@ -163,6 +163,7 @@ public class Rvn extends Thread implements Startable {
                         getConfigFactory().scanForConfigs(p);
                         log.trace("adding {}", normalized);
                         Globals.locations.add(normalized.toString());
+                        Globals.cliLocations.add(normalized.toString());
                     }
                 });
 
