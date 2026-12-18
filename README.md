@@ -24,10 +24,11 @@ of the same artifact simultaneously.
 * Commands belong to groups (builds, outputs, projects, configs, helps) and can be invoked as group + name, e.g. `builds quit`
 * Runnable via JBang straight from source (`./rvn-jbang.sh`)
 * Runnable as a GraalVM native image binary (`./build.sh` → `./rvn`)
-* Generates a config file on first run and reloads it on demand (`@`)
+* Generates a config file on first run and reloads it on demand (`@@`)
 * Config hierarchy: a `.rvn.json` found anywhere under a watched location overrides the global config for its subtree — configs inherit from their nearest ancestor config, rooted at the global `~/.m2/.rvn.json`, with the config file's own keys taking precedence
 * `excludedLocations` supports literal paths and ant-style globs (`glob:**/repository/**`) to keep the scan out of repository, backup and venv trees
 * Stale `.lock.rvn` files (older than the current run) are removed on startup; aborted builds clean up their lock on shutdown
+* Deleting a config file removes it from the loaded configs; deleting a watched file invalidates that project's hash and reschedules its rebuild; a successful build re-processes the project pom so a version bump during the build is picked up
 * Watches configured directories for `pom.xml` files with regex include/exclude matching on directories, files and GAV coordinates
 * Watches the `*.pom` files in `~/.m2/repository` — installing an artifact re-triggers builds of anything that depends on it
 * Interpolates properties and resolves parents when reading poms, matching coordinates with regexes (`.*::.*` etc)
@@ -35,7 +36,7 @@ of the same artifact simultaneously.
 * Custom mvn commands per project or per coordinate pattern, with `%1$s` expanded to the project path
 * Automatic `-f %1$s` insertion and per-project `settings.xml` detection
 * Runs maven in-process via the plexus Launcher, and auto-detects the maven daemon (`mvnd`)
-* Parallel scheduled build queue with timeouts, interrupts and output archiving
+* Parallel scheduled build queue with timeouts, interrupts and output archiving — queued builds are skipped when the combined mtime hash of the project's watched files is unchanged since the last successful build; explicit builds (immediate, by number or coordinate) always build
 * Optional TLS proxy (Netty, port 8443) for intercepting/blocking artifact URLs
 
 ## Install
@@ -92,14 +93,15 @@ watched paths. Coordinate arguments support regular expressions, so `:test:`,
 | `10-20` | `10-20` | Build a range of project numbers |
 | `~` | `~?:test:#` | List known project(s) matching a coordinate or path expression |
 | `~~` | `~~` | List unique most specific groups |
+| `<GAV` | `<?>:test:.*` | Show the parent coordinate(s) of the matching project(s) — supports regexp |
 | `&GAV` | `&:test: mygroup:` | Search dependents of a coordinate |
 | `%GAV` | `%:test: mygroup:` | Missing-dependency listing by coordinate |
 | `[GAV]` | `mygroup::` | Build the project(s) matching the coordinate — supports regexp |
 | `=` | `=:test:` | List the build commands matching a project |
 | path | `/path/to/pom.xml` | Build the project(s) at the given path — supports regexp |
 | path | `/tmp/to/fail.out` | Dump an output file to stdout |
-| `@` | `@` | Reload the configuration file and rescan the filesystem |
-| `@@` | `@@` | Show the configuration files |
+| `@@` | `@@` | Reload the configuration file and rescan the filesystem |
+| `@` | `@` | Show the configuration files |
 | `timeout {number} {buildIndex}` | `timeout 60 1` | Set the build timeout |
 
 ## Configuration
@@ -158,6 +160,21 @@ paths (resolved against the config file directory) or `glob:` ant patterns
 (e.g. `glob:**/repository/**`, `glob:**/*backup*/**`). `followLinks` controls
 whether symbolic links are followed during the scan.
 
+### HTTP command listener
+
+The same verbs as the console are available over plain HTTP. By default the
+server binds an ephemeral port (logged at startup as `http command listener on
+port N`); set `"commandPort": 12345` in the config to pin it:
+
+```
+curl -d 6 http://localhost:PORT/command          # POST body
+curl "http://localhost:PORT/command?cmd=0"       # query parameter
+curl http://localhost:PORT/command/0             # path
+```
+
+The log output produced while the command runs is returned as the response body,
+so remote clients see the same lines the console would print.
+
 ## How it works
 
 * `PathWatcher` / `EventWatcher` — WatchService loop, debouncing filesystem events into NVV changes
@@ -170,7 +187,3 @@ whether symbolic links are followed during the scan.
 ## TODO
 
 - only watch active deps in repo
-- check hash before actually building in buildit
-- reload NVV path after building in case pom changed
-- remove config if .rvn config deleted
-- add command to show parent for

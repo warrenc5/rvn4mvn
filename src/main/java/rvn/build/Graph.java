@@ -71,6 +71,7 @@ public class Graph<V extends NVV, E extends Edge<V>> extends org.jgrapht.graph.S
     }
 
     public Deque<NVV> reduceG2Q() {
+        log.debug("reduceG2Q edges: {}", this.edgeSet());
         CycleDetector<V, E> cycleDetector = new CycleDetector(this);
 
         if (cycleDetector.detectCycles()) {

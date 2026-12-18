@@ -8,6 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Iterator;
+import java.util.List;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import static rvn.util.Ansi.ANSI_CYAN;
@@ -115,29 +117,76 @@ class OutputCommands {
     }
 
     CommandHandler showLastOutput() {
-        return new CommandHandler(GROUP, "showLastOutput", "_", "_", "Show the last output passed or failed.") {
+        return new CommandHandler(GROUP, "showLastOutput", "_", "_ [buildNumber|:coordinate:|path]",
+                "Show the last output passed or failed. With a selector shows the failed output for the selected project(s).") {
+            @Override
+            public boolean matches(String command) {
+                if (command != null && isUnderscoreVerbForm(command.trim())) {
+                    return true;
+                }
+                return super.matches(command);
+            }
+
             @Override
             public Boolean execute(String command) {
-                if (command.equals("_")) {
-                    Iterator<Path> it = logs.iterator();
-                    Path last = null;
-                    try {
-                        if (it.hasNext()) {
-                            last = it.next();
+                String args = ProjectCommands.extractArgs(command, GROUP);
+                if (args.isBlank()) {
+                    if (!logs.isEmpty()) {
+                        // most recent entry; CopyOnWriteArrayList.remove(int) is
+                        // safe unlike COW iterator remove() which always throws
+                        Path last = logs.remove(logs.size() - 1);
+                        try {
                             ctx.rvn().writeFileToStdout(last);
-                        }
-                    } catch (IOException ex) {
-                        log.info("show {}", ex.getMessage());
-                    } finally {
-                        if (last != null) {
-                            it.remove();
+                        } catch (IOException ex) {
+                            log.info("show {}", ex.getMessage());
                         }
                     }
                     return TRUE;
                 }
-                return FALSE;
+                // selector form - show the failed output for the selected project(s)
+                String[] parts = args.split("\\s+", 2);
+                String first = parts[0];
+                List<NVV> selected;
+                if (first.matches("[0-9][0-9,\\-]*")) {
+                    selected = ProjectCommands.expandBuildNumbers(first);
+                } else if (ProjectCommands.isCoordinateSelector(first)) {
+                    selected = buildArtifact.keySet().stream()
+                            .filter(n -> ctx.project().matchNVV(n, first))
+                            .collect(Collectors.toList());
+                } else if (ProjectCommands.looksLikePath(first)) {
+                    selected = ProjectCommands.expandPathSelector(first);
+                } else {
+                    log.warn("unrecognised selector {}", first);
+                    return TRUE;
+                }
+                if (selected.isEmpty()) {
+                    log.warn("no projects matched {}", first);
+                    return TRUE;
+                }
+                selected.stream()
+                        .sorted((nvv1, nvv2) -> Integer.compare(buildIndex.indexOf(nvv1), buildIndex.indexOf(nvv2)))
+                        .forEach(nvv -> {
+                            Path fail = failMap.get(nvv);
+                            try {
+                                if (fail != null && Files.exists(fail)) {
+                                    ctx.rvn().writeFileToStdout(fail);
+                                } else {
+                                    log.warn("no failed output for {}", nvv);
+                                }
+                            } catch (IOException ex) {
+                                log.warn("show {}", ex.getMessage());
+                            }
+                        });
+                return TRUE;
             }
         };
+    }
+
+    /** true when the command is invoked by the _ verb e.g. "_ 0-2" */
+    private static boolean isUnderscoreVerbForm(String cmd) {
+        int sp = cmd.indexOf(' ');
+        String first = sp < 0 ? cmd : cmd.substring(0, sp);
+        return first.equals("_");
     }
 
     CommandHandler showLastFailed() {
@@ -158,11 +207,15 @@ class OutputCommands {
     }
 
     CommandHandler showFailMap() {
-        return new CommandHandler(GROUP, "showFailMap", ">", ">", "Show the fail map.") {
+        return new CommandHandler(GROUP, "showFailMap", ">", ">", "Show the fail map for the current project set.") {
             @Override
             public Boolean execute(String command) {
                 if (command.equals(">")) {
-                    Globals.index.stream().filter(nvv -> failMap.containsKey(nvv)).filter(nvv -> failMap.get(nvv) != null)
+                    // only the currently watched projects - the persisted fail
+                    // map may hold entries from previous runs or removed projects
+                    buildArtifact.keySet().stream()
+                            .filter(nvv -> failMap.get(nvv) != null)
+                            .sorted((nvv1, nvv2) -> Integer.compare(buildIndex.indexOf(nvv1), buildIndex.indexOf(nvv2)))
                             .forEach(nvv -> {
                                 log.info(ANSI_GREEN + "{} " + ANSI_CYAN + "{} " + ANSI_PURPLE + "{}" + ANSI_RESET, buildIndex.indexOf(nvv), nvv, failMap.get(nvv));
                             });

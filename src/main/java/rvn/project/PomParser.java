@@ -171,6 +171,12 @@ public class PomParser {
 
         try {
             NVV nvv = nvvFrom(n);
+            // ${project.*} placeholders in groupId etc. are resolved by maven
+            // against the depending project's own coordinates - do the same so
+            // deps match tracked projects in buildIndex
+            nvv.vendor = resolveProjectProps(nvv.vendor, proj);
+            nvv.version = resolveProjectProps(nvv.version, proj);
+            nvv.name = resolveProjectProps(nvv.name, proj);
             nvv.project = proj;
             //log.info(String.format(proj.toString() + " depends on %1$s", nvv.toString()));
             //log.info(n.getParentNode().getParentNode().getNodeName());
@@ -179,6 +185,27 @@ public class PomParser {
             log.error("{}", ofX(ex));
         }
         return null;
+    }
+
+    private String resolveProjectProps(String value, NVV proj) {
+        if (value == null || !value.contains("${")) {
+            return value;
+        }
+        String resolved = value;
+        if (!containsPlaceholder(proj.vendor)) {
+            resolved = resolved.replace("${project.groupId}", proj.vendor);
+        }
+        if (!containsPlaceholder(proj.version)) {
+            resolved = resolved.replace("${project.version}", proj.version);
+        }
+        if (!containsPlaceholder(proj.name)) {
+            resolved = resolved.replace("${project.artifactId}", proj.name);
+        }
+        return resolved;
+    }
+
+    private boolean containsPlaceholder(String value) {
+        return value != null && value.contains("${");
     }
 
     public NodeList dependencies(Document xmlDocument) throws XPathExpressionException {

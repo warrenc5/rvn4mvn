@@ -4,17 +4,33 @@ import rvn.project.NVV;
 import static java.lang.Boolean.FALSE;
 import static java.lang.Boolean.TRUE;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.stream.Collectors;
 import static java.util.stream.Collectors.toList;
 import static rvn.util.Ansi.ANSI_CYAN;
+import static rvn.util.Ansi.ANSI_BOLD;
 import static rvn.util.Ansi.ANSI_GREEN;
 import static rvn.util.Ansi.ANSI_RESET;
 import static rvn.util.Ansi.ANSI_WHITE;
+import au.com.devnull.graalson.trax.GraalsonResult;
+import au.com.devnull.graalson.trax.GraalsonSource;
+import au.com.devnull.graalson.trax.GraalsonTransformerFactory;
+import jakarta.json.Json;
+import jakarta.json.JsonObject;
+import jakarta.json.JsonWriterFactory;
+import java.io.StringWriter;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import javax.xml.transform.Source;
+import javax.xml.transform.TransformerFactory;
 import rvn.config.Config;
+import rvn.config.ConfigFactory;
 import rvn.Globals;
 import rvn.Rvn;
 
@@ -43,10 +59,17 @@ class ConfigCommands {
     }
 
     CommandHandler reload() {
-        return new CommandHandler(GROUP, "reload", "@", "@", "Reload the configuration file and rescan filesystem.") {
+        return new CommandHandler(GROUP, "reload", "@@", "@@", "Reload the configuration file and rescan filesystem.") {
+            @Override
+            public List<String> completions(String input) {
+                List<String> candidates = new ArrayList<>();
+                addConfigFileCompletions(candidates, input);
+                return candidates;
+            }
+
             @Override
             public Boolean execute(String command) {
-                if (command.equals("@")) {
+                if (command.equals("@@")) {
                     try {
                         Globals.config.init();
                         Rvn.getConfigFactory().reloadConfiguration();
@@ -62,21 +85,76 @@ class ConfigCommands {
     }
 
     CommandHandler showConfig() {
-        return new CommandHandler(GROUP, "showConfig", "@@", "@@", "Show the configuration files.") {
+        return new CommandHandler(GROUP, "showConfig", "@", "@ [path]", "Show the configuration files.") {
+            @Override
+            public List<String> completions(String input) {
+                List<String> candidates = new ArrayList<>();
+                addConfigFileCompletions(candidates, input);
+                return candidates;
+            }
+
+            @Override
+            public boolean matches(String command) {
+                String cmd = command == null ? "" : command.trim();
+                // "@" and "@ <path>" - but not "@@" which is the reload verb
+                return cmd.startsWith("@") && !cmd.startsWith("@@") || super.matches(command);
+            }
+
             @Override
             public Boolean execute(String command) {
-                if (command.equals("@@")) {
-                    try {
-                        log.info("{}", Globals.config);
-                        Globals.baseConfig.forEach((k, v) -> log.info("{}={}", k, v));
-                    } catch (Exception ex) {
-                        log.warn("show {}", ex.getMessage());
+                String cmd = command == null ? "" : command.trim();
+                try {
+                    if (cmd.startsWith("@") && !cmd.startsWith("@@")) {
+                        String arg = cmd.substring(1).trim();
+                        printConfigsPretty(arg.isEmpty() ? null : Path.of(arg));
+                        return TRUE;
                     }
-                    return TRUE;
+                } catch (Exception ex) {
+                    log.warn("show {}", ex.getMessage());
                 }
                 return FALSE;
             }
         };
+    }
+
+    /**
+     * Print every loaded config file's JSON through the graalson-trax
+     * identity transformer, pretty printed with 2 spaces, in sorted config
+     * path order. When {@code only} is given, print just that file.
+     */
+    private void printConfigsPretty(Path only) throws Exception {
+        GraalsonTransformerFactory.useJavaxXmlTransformTransformerFactory();
+        Source template = new GraalsonSource("identity.js");
+        Map<String, Object> wconfig = new HashMap<>();
+        wconfig.put("spaces", Integer.valueOf(2));
+        JsonWriterFactory wfactory = Json.createWriterFactory(wconfig);
+        TransformerFactory factory = TransformerFactory.newInstance();
+        java.util.List<Path> paths = new ArrayList<>();
+        if (only != null) {
+            if (java.nio.file.Files.isRegularFile(only)) {
+                paths.add(only);
+            } else {
+                log.warn("no such config file {}", only);
+            }
+        } else {
+            paths.addAll(Globals.configs);
+        }
+        for (Path configPath : paths) {
+            JsonObject json = ConfigFactory.rawConfigAt(configPath);
+            if (json == null) {
+                continue;
+            }
+            try {
+                StringWriter writer = new StringWriter();
+                GraalsonResult result = new GraalsonResult(wfactory.createWriter(writer));
+                factory.newTemplates(template).newTransformer()
+                        .transform(new GraalsonSource(json), result);
+                log.info(ANSI_BOLD + ANSI_WHITE + "{}" + ANSI_RESET, configPath);
+                log.info("{}", writer);
+            } catch (Exception ex) {
+                log.warn("{} {}", configPath, ex.getMessage());
+            }
+        }
     }
 
     CommandHandler listCommands() {
@@ -106,7 +184,6 @@ class ConfigCommands {
                 }
                 final Config config2 = config;
                 final String arg2 = arg;
-                //TODO: make config based somehow.
                 var shortList = Globals.config.commands.keySet().stream()
                         .filter(
                                 i -> ctx.project().matchNVV(i, arg2)
@@ -128,8 +205,9 @@ class ConfigCommands {
 
                 shortList.clear();
                 if (config != null && config.commands != null) {
+                    // include the "::" default - it applies to every project
                     shortList = config.commands.keySet().stream()
-                            .filter(i -> ctx.project().matchNVV(i, arg2)).collect(toList());
+                            .filter(i -> "::".equals(i) || ctx.project().matchNVV(i, arg2)).collect(toList());
                 }
 
                 l.set(0);

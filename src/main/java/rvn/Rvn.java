@@ -1,5 +1,6 @@
 //JAVA_OPTIONS --enable-native-access=ALL-UNNAMED -Djava.util.logging.config.file=src/main/resources/logging.properties
 //DEPS mobi.mofokom:graalson:1.0.8-SNAPSHOT
+//DEPS mobi.mofokom:graalson-trax:1.0.5-SNAPSHOT
 //DEPS org.jline:jline:3.30.17
 //DEPS org.jline:jline-terminal-jansi:3.30.17
 //DEPS org.jline:jline-terminal-jna:3.30.17
@@ -11,7 +12,7 @@
 //DEPS org.apache.maven:maven-artifact:3.6.3
 //DEPS org.apache.maven.resolver:maven-resolver-impl:1.0.3
 //DEPS org.codehaus.plexus:plexus-classworlds:2.6.0
-//DEPS org.jgrapht:jgrapht-core:1.5.2
+//DEPS org.jgrapht:jgrapht-core:1.5.3
 //DEPS jakarta.xml.bind:jakarta.xml.bind-api:3.0.1
 //DEPS jakarta.json:jakarta.json-api:2.1.0
 //DEPS io.netty:netty-all:4.1.90.Final
@@ -19,6 +20,7 @@
 // create aggregate pom for known projects to resolve deps
 package rvn;
 import rvn.util.Hasher;
+import rvn.util.CombinedPrintStream;
 import rvn.project.ImportFinder;
 import rvn.project.Project;
 import rvn.repo.ProxyServer;
@@ -49,6 +51,7 @@ import java.util.logging.LogManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import rvn.commands.CommandHttpServer;
 import rvn.commands.CommandProcessor;
 
 import java.util.stream.Stream;
@@ -96,14 +99,36 @@ public class Rvn extends Thread implements Startable {
         return rvn;
     }
 
+    /**
+     * tee stdout/stderr to /tmp/rvn.log with ansi escape codes stripped from
+     * the file copy - the console keeps whatever colours it would show.
+     */
+    private static void teeToLog() {
+        try {
+            java.nio.file.Path log = java.nio.file.Paths.get("/tmp/rvn.log");
+            java.nio.file.OpenOption[] opts = new java.nio.file.OpenOption[]{
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.APPEND,
+                java.nio.file.StandardOpenOption.WRITE
+            };
+            System.setOut(new CombinedPrintStream(System.out, java.nio.file.Files.newOutputStream(log, opts), true));
+            System.setErr(new CombinedPrintStream(System.err, java.nio.file.Files.newOutputStream(log, opts), true));
+        } catch (Exception ex) {
+            System.err.println("could not tee to /tmp/rvn.log " + ex.getMessage());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        teeToLog();
         LoggerFactory.getLogger("anonymous").warn(ANSI_BOLD + ANSI_GREEN + "Raven 4 Maven" + ANSI_RESET);
         Rvn rvn = new Rvn(args);
         rvn.init();
         //Globals.locations.addAll(Arrays.asList(args).stream().filter(s -> !s.startsWith("!")).collect(toList()));
         rvn.start();
-        Globals.ps = new ProxyServer(8443);
-        Globals.ps.start(); //FIXME: close thread
+        if (Globals.config == null || Globals.config.proxy) {
+            Globals.ps = new ProxyServer(Globals.config == null ? 8443 : Globals.config.proxyPort);
+            Globals.ps.start(); //FIXME: close thread
+        }
         rvn.join();
         //Thread.sleep(5000);
         System.err.println(String.format("************** Exited ************************"));
@@ -130,6 +155,10 @@ public class Rvn extends Thread implements Startable {
         }
     };
     private CommandProcessor commandProcessor;
+    /** background filesystem scan started in init() */
+    private Thread scannerThread;
+    /** true when --scan-first was given: complete the scan before jline starts */
+    private boolean scanFirst = false;
 
     public Rvn() throws Exception {
 
@@ -153,6 +182,13 @@ public class Rvn extends Thread implements Startable {
 
         Arrays.stream(args)
                 .flatMap(arg -> Stream.of(arg.split("\\s+")))
+                .filter(arg -> {
+                    if ("--scan-first".equals(arg)) {
+                        scanFirst = true;
+                        return false;
+                    }
+                    return true;
+                })
                 .map(Path::of)
                 .distinct()
                 .forEach(p -> {
@@ -171,17 +207,27 @@ public class Rvn extends Thread implements Startable {
 
     @Override
     public void run() {
-        try {
-            commandProcessor.processStdIn();
-        } catch (IOException ex) {
-            log(log, ex);
-        } catch (Exception ex) {
-            logX(log, ex);
-        }
-        try {
-            startAll();
-        } catch (Exception ex) {
-            logX(log, ex);
+        if (scanFirst || shellStdIn()) {
+            // --scan-first given, or stdin inherited from the shell
+            // (e.g. a here-string <<< 1 or a pipe) - bring the watchers up
+            // and wait for the scan to finish before setting up jline, so
+            // the commands run against the discovered projects
+            try {
+                startAll();
+            } catch (Exception ex) {
+                logX(log, ex);
+            }
+            awaitScan();
+            processStdIn();
+        } else {
+            // interactive console - the user interface comes up immediately
+            // while the scan runs in the background
+            processStdIn();
+            try {
+                startAll();
+            } catch (Exception ex) {
+                logX(log, ex);
+            }
         }
 
         while (this.isAlive()) {
@@ -192,18 +238,75 @@ public class Rvn extends Thread implements Startable {
         }
     }
 
+    /**
+     * true when stdin is inherited from the shell (e.g. a here-string,
+     * pipe or file redirect). System.inheritedChannel() only reports this
+     * in a native image - on the JVM it is always null, so fall back to
+     * the missing console.
+     */
+    private static boolean shellStdIn() {
+        try {
+            if (System.inheritedChannel() != null) {
+                return true;
+            }
+        } catch (IOException ex) {
+            // ignore
+        }
+        return System.console() == null;
+    }
+
+    private void processStdIn() {
+        try {
+            commandProcessor.processStdIn();
+        } catch (IOException ex) {
+            log(log, ex);
+        } catch (Exception ex) {
+            logX(log, ex);
+        }
+    }
+
+    /** wait for the background scan and path watcher registration to complete */
+    private void awaitScan() {
+        joinQuietly(scannerThread, "rvn-scanner");
+        joinQuietly(getPathWatcher(), "rvn-pathwatcher");
+    }
+
+    private static void joinQuietly(Thread thread, String name) {
+        if (thread != null && thread != Thread.currentThread()) {
+            try {
+                thread.join();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                slog.warn("interrupted waiting for {}", name);
+            }
+        }
+    }
+
     public void init() throws Exception {
         this.commandProcessor = new CommandProcessor(this);
 
         log.trace("{}", System.getProperties());
 
         getHasher().readHashes();
+        Globals.loadFailMap();
 
         URL location = Rvn.class.getProtectionDomain().getCodeSource().getLocation();
         System.out.println("Code in  " + location.getFile());
         System.out.println("Running in " + Paths.get(".").toAbsolutePath().normalize().toString());
         getConfigFactory().loadDefaultConfiguration();
         getConfigFactory().addDefaultLocation();
+
+        // http command listener - ephemeral port unless commandPort is configured
+        Thread httpListener = tFactory.newThread(() -> {
+            try {
+                new CommandHttpServer(Globals.config == null ? 0 : Globals.config.commandPort, commandProcessor).start();
+            } catch (Exception ex) {
+                logX(log, ex);
+            }
+        });
+        httpListener.setName("rvn-command-http");
+        httpListener.setDaemon(true);
+        httpListener.start();
 
         // scan the filesystem in the background so the user interface
         // comes up immediately while projects are discovered
@@ -218,6 +321,7 @@ public class Rvn extends Thread implements Startable {
         scanner.setName("rvn-scanner");
         scanner.setDaemon(true);
         scanner.start();
+        scannerThread = scanner;
     }
 
     public Optional<String> getExtensionByStringHandling(String filename) {

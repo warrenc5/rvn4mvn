@@ -1,5 +1,10 @@
 package rvn.commands;
 
+import static rvn.util.Ansi.ANSI_BOLD;
+import static rvn.util.Ansi.ANSI_ITALIC;
+import static rvn.util.Ansi.ANSI_RESET;
+import static rvn.util.Ansi.ANSI_WHITE;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -64,10 +69,17 @@ public class HelpFormatter {
     private static String formatRow(String[] row, int[] widths) {
         StringBuilder line = new StringBuilder();
         for (int i = 0; i < widths.length; i++) {
-            line.append(String.format("%-" + widths[i] + "s", row[i] == null ? "" : row[i]));
+            String cell = String.format("%-" + widths[i] + "s", row[i] == null ? "" : row[i]);
+            if (i == 1) {
+                // style the name column after padding so the escape codes
+                // do not affect the column widths
+                cell = ANSI_BOLD + ANSI_WHITE + cell + ANSI_RESET;
+            }
+            line.append(cell);
             line.append("  ");
         }
-        line.append(row[row.length - 1]);
+        String description = row[row.length - 1];
+        line.append(description == null ? "" : ANSI_ITALIC + description + ANSI_RESET);
         return line.toString();
     }
 }

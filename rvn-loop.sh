@@ -36,8 +36,8 @@ while [ true ] ; do
 #mvn -v 
 #mvn -s ~/.m2/settings.xml.none -DskipTests install
 #mvn -s ~/.m2/settings.xml.none -f $D -Prun -Dexec.opts="$EXEC_OPTS" -Drvn.args="$ARGS"
-reset
-rvn-jbang.sh
+#reset
+rvn-jbang.sh 
 #-Drvn.config=/Users/wc104415/.m2/
 echo MAVEN exited with $?
 sleep 1

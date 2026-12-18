@@ -260,13 +260,15 @@ public class PathWatcher extends Thread implements Startable {
         rehash();
 
         Rvn.getBuildIt().calculateToBuild();
-        List<Pattern> collect = Globals.buildIndex.stream()
-                .map(nvv -> nvv.getRepositoryPath())
-                .distinct()
-                .map(p -> Pattern.compile(p))
-                .collect(toList());
+        if (Globals.ps != null) {
+            List<Pattern> collect = Globals.buildIndex.stream()
+                    .map(nvv -> nvv.getRepositoryPath())
+                    .distinct()
+                    .map(p -> Pattern.compile(p))
+                    .collect(toList());
 
-        Globals.ps.updateBlockedUrl(collect);
+            Globals.ps.updateBlockedUrl(collect);
+        }
 
         watchSummary();
     }

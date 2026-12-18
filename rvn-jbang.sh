@@ -7,4 +7,6 @@ PATH=$JAVA_HOME/bin:$JBANG_HOME/bin:$PATH
 export PATH
 #--offline
 SRC=src/main/java
+# stdout/stderr are teed to /tmp/rvn.log (ansi stripped) by Rvn.teeToLog()
 jbang --fresh --quiet --sources $SRC ${SRC}/rvn/Rvn.java $@
+ 

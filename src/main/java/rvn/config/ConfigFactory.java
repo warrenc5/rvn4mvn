@@ -23,8 +23,13 @@ import static java.lang.String.join;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Files;
+import java.nio.file.FileSystems;
+import java.nio.file.FileVisitResult;
+import java.nio.file.PathMatcher;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
@@ -187,14 +192,14 @@ public class ConfigFactory {
             log.info(ANSI_WHITE + "{}" + ANSI_RESET + " doesn't exist, creating it", configPath);
             this.createConfiguration(configPath);
         } else {
-            log.info("{} exists", configPath);
+            log.debug("{} exists", configPath);
         }
         pathWatcher.watch(configPath.toAbsolutePath().getParent());
-        log.info("loading configuration " + ANSI_WHITE + "{}" + ANSI_RESET, configPath);
-
+        log.debug("loading configuration " + ANSI_WHITE + "{}" + ANSI_RESET, configPath);
         Reader scriptReader = openConfigReader(configPath);
         JsonReader reader = Json.createReader(scriptReader);
         JsonObject jsonObject = reader.readObject();
+        rawConfigs.put(configPath.toAbsolutePath(), jsonObject);
         javax.script.Bindings result = (Bindings) new JsonObjectBindings(jsonObject);
 
         if (nvv != null) {
@@ -204,6 +209,9 @@ public class ConfigFactory {
         loadedConfigs.put(configPath.toAbsolutePath(), newConfig);
 
         if (nvv == null) {
+            if (oldConfigFormat.get()) {
+                log.warn("{} uses the old config format - remove the \"config = { }\" wrapper", ANSI_WHITE + configPath + ANSI_RESET);
+            }
             if (Globals.config == null) {
                 // the first non-project config loaded is the global config -
                 // later ones (e.g. a scanned directory's .rvn.json) must not
@@ -214,7 +222,11 @@ public class ConfigFactory {
                 log.debug("non-project configuration {}", configPath);
             }
         } else {
-            log.info("project configuration " + ANSI_WHITE + "{} {}" + ANSI_RESET, configPath, nvv);
+            if (oldConfigFormat.get()) {
+                log.warn("project configuration {} {} - uses the old config format, remove the \"config = { }\" wrapper", ANSI_WHITE + configPath + ANSI_RESET, nvv);
+            } else {
+                log.info("project configuration " + ANSI_WHITE + "{}" + ANSI_RESET + " {}", configPath, nvv);
+            }
             Globals.baseConfig.put(configPath, newConfig);
 
         }
@@ -222,6 +234,9 @@ public class ConfigFactory {
     }
 
     private static final Pattern OLD_CONFIG_FORMAT = Pattern.compile("^\\s*config\\b", Pattern.CASE_INSENSITIVE);
+
+    /** set by openConfigReader when the config loaded on this thread used the old wrapper format */
+    private final ThreadLocal<Boolean> oldConfigFormat = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     /**
      * Resolve a config file path entry - "~" expands to the user home
@@ -241,6 +256,72 @@ public class ConfigFactory {
     }
 
     /**
+     * Expand a "glob:" locations entry by walking the filesystem and
+     * matching whole directory paths against the glob pattern. "~" expands
+     * to the user home; a relative pattern is matched against paths
+     * relative to the config file's directory, an absolute one against the
+     * full path. The walk starts at the longest literal leading directory
+     * of the pattern (the base directory for relative patterns).
+     * Package private for testing.
+     */
+    List<String> expandGlobLocation(String glob, Path base) {
+        String expanded = glob;
+        if (expanded.equals("~") || expanded.startsWith("~/")) {
+            expanded = System.getProperty("user.home") + expanded.substring(1);
+        }
+        Path patternPath = Paths.get(expanded);
+        boolean absolute = patternPath.isAbsolute();
+        PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + expanded);
+        Path walkRoot = absolute ? globWalkRoot(patternPath) : base;
+        List<String> matches = new ArrayList<>();
+        if (walkRoot == null) {
+            log.warn("glob location has no literal directory prefix, not walking {}", expanded);
+            return matches;
+        }
+        final Path root = walkRoot.toAbsolutePath().normalize();
+        if (!Files.isDirectory(root)) {
+            log.warn("glob location walk root is not a directory {}", root);
+            return matches;
+        }
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    Path candidate = absolute ? dir : root.relativize(dir);
+                    if (matcher.matches(candidate)) {
+                        matches.add(dir.toString());
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException x) {
+            log.warn("glob location {} walk failed {}", expanded, x.getMessage());
+        }
+        if (matches.isEmpty()) {
+            log.warn("glob location matched nothing {}", expanded);
+        } else {
+            log.debug("glob location {} matched {}", expanded, matches);
+        }
+        return matches;
+    }
+
+    /**
+     * The longest literal (no glob characters) leading directory of a glob
+     * pattern - the walk root. Returns null when even the first name
+     * component is a glob, i.e. there is no safe walk root.
+     */
+    private static Path globWalkRoot(Path patternPath) {
+        Path root = null;
+        for (Path name : patternPath) {
+            if (name.toString().matches(".*[*?\\[\\]{}].*")) {
+                break;
+            }
+            root = root == null ? patternPath.getRoot().resolve(name.toString()) : root.resolve(name.toString());
+        }
+        return root;
+    }
+
+    /**
      * Open the config, sniffing the head with a Scanner for the legacy
      * "config = { }" wrapper - warn but carry on using the config.
      * Package private for testing.
@@ -252,8 +333,12 @@ public class ConfigFactory {
         boolean oldFormat = scanner.hasNext() && OLD_CONFIG_FORMAT.matcher(scanner.next()).find();
         reader.reset();
         if (oldFormat) {
-            log.warn("{} uses the old config format - remove the \"config = { }\" wrapper", ANSI_WHITE + configPath + ANSI_RESET);
+            // set (not just when true) so a strict config read after an old
+            // format one on the same thread doesn't inherit the flag
+            oldConfigFormat.set(true);
             skipToEquals(reader);
+        } else {
+            oldConfigFormat.set(false);
         }
         return reader;
     }
@@ -348,6 +433,11 @@ public class ConfigFactory {
             config.showOutput = (Boolean) result.get(key);
             log.debug("{} {}", key, config.showOutput);
         }
+
+        if (result.containsKey(key = "saveFails")) {
+            config.saveFails = (Boolean) result.get(key);
+            log.debug("{} {}", key, config.saveFails);
+        }
         if (result.containsKey(key = "locations")) {
             if (!Globals.cliLocations.isEmpty() && configPath.toAbsolutePath().equals(globalConfigPath)) {
                 // CLI directory args override the global config locations
@@ -355,7 +445,16 @@ public class ConfigFactory {
             } else {
                 List<String> v = (List) result.get(key);
                 Path base = configPath.toAbsolutePath().getParent();
-                List<String> resolved = v.stream().filter(s -> !s.startsWith("!")).map(s -> resolveConfigPath(s, base).toString()).collect(toList());
+                List<String> resolved = new ArrayList<>();
+                for (String s : v) {
+                    if (s.startsWith("!")) {
+                        continue;
+                    } else if (s.startsWith("glob:")) {
+                        resolved.addAll(expandGlobLocation(s.substring("glob:".length()), base));
+                    } else {
+                        resolved.add(resolveConfigPath(s, base).toString());
+                    }
+                }
                 // a config file sitting at the root of a registered location
                 // overrides it - e.g. /media/work/.rvn.json replaces "/media/work/"
                 if (!resolved.isEmpty()) {
@@ -452,25 +551,35 @@ public class ConfigFactory {
 
         }
 
-        if (result.containsKey(key = "buildCommands")) {
+        if (result.containsKey(key = "buildCommands") || result.containsKey(key = "commands")) {
+            if (!result.containsKey("buildCommands")) {
+                // "commands" is the shorthand alias for "buildCommands"
+                key = "commands";
+            }
             Object v = result.get(key);
             if (v instanceof List) {
                 List<String> commands = ((List<String>) v).stream().map(e
                         -> e.toString()).collect(Collectors.toList());
-                if (oNvv.isPresent()) {
-                    config.addCommand(oNvv.get().toString(),
-                            commands);
-                }
+                // a bare list with no projectCoordinates is the default for
+                // every project covered by this config file - the file's own
+                // command replaces the inherited one for the key
+                String projectKey = oNvv.isPresent() ? oNvv.get().toString() : "::";
+                config.commands.remove(projectKey);
+                config.addCommand(projectKey, commands);
             } else if (v instanceof Map) {
-                ((Map<String, Object>) v).entrySet().forEach(e
-                        -> config.addCommand(e.getKey(), optionalArray(e.getValue())));
+                ((Map<String, Object>) v).entrySet().forEach(e -> {
+                    // the file's own command list replaces the inherited one
+                    // for its key - projects under this config use it instead
+                    // of the global command
+                    config.commands.remove(e.getKey());
+                    config.addCommand(e.getKey(), optionalArray(e.getValue()));
+                });
             }
             log.debug("{}", v);
 
             if (oNvv.isPresent()) {
                 log.debug("commands {} {}", oNvv, config.commands.get(oNvv.get().toString()));
             }
-
         }
 
         if (result.containsKey(key = "env")) {
@@ -554,6 +663,33 @@ public class ConfigFactory {
             log.debug("{} {}", key, v);
         }
 
+        if (result.containsKey(key = "proxy")) {
+            Boolean v = (Boolean) result.get(key);
+            config.proxy = v;
+            log.info("repository http proxy {}", v ? "enabled" : "disabled");
+        }
+
+        if (result.containsKey(key = "proxyPort")) {
+            Integer v = (Integer) result.get(key);
+            config.proxyPort = v;
+            log.info("repository http proxy port {}", v);
+        }
+
+        if (result.containsKey(key = "commandPort")) {
+            Integer v = (Integer) result.get(key);
+            config.commandPort = v;
+            log.info("http command listener port {}", v);
+        }
+
+        if (result.containsKey(key = "color")) {
+            Boolean v = (Boolean) result.get(key);
+            config.color = v;
+            if (v) {
+                Ansi.forceColor(true);
+            }
+            log.debug("{} {}", key, v);
+        }
+
         if (result.containsKey(key = "daemon")) {
             Boolean v = (Boolean) result.get(key);
             if (oNvv.isPresent()) {
@@ -572,6 +708,11 @@ public class ConfigFactory {
                 config.showOutput = v;
             }
             log.debug("{} {}", key, v);
+        }
+
+        if (result.containsKey(key = "saveFails")) {
+            config.saveFails = (Boolean) result.get(key);
+            log.debug("{} {}", key, config.saveFails);
         }
 
         if (result.containsKey(key = "ignore")) {
@@ -713,8 +854,33 @@ public class ConfigFactory {
     /** every loaded config, keyed by absolute config file path */
     private static final Map<Path, Config> loadedConfigs = new LinkedHashMap<>();
 
+    /** raw parsed JSON of every loaded config file, keyed by absolute config file path */
+    private static final Map<Path, JsonObject> rawConfigs = new java.util.concurrent.ConcurrentHashMap<>();
+
     public static Config loadedConfigAt(Path configFile) {
         return configFile == null ? null : loadedConfigs.get(configFile.toAbsolutePath());
+    }
+
+    /** the raw parsed JSON of a loaded config file, or null */
+    public static JsonObject rawConfigAt(Path configFile) {
+        return configFile == null ? null : rawConfigs.get(configFile.toAbsolutePath());
+    }
+
+    /**
+     * Remove a deleted config file from the loaded configs. Unlike a modify
+     * (which recreates a missing file), a delete must not resurrect it.
+     */
+    public void removeConfiguration(Path configPath) {
+        Path abs = configPath.toAbsolutePath().normalize();
+        Config removed = loadedConfigs.remove(abs);
+        rawConfigs.remove(abs);
+        Globals.configs.remove(abs);
+        Globals.baseConfig.remove(abs);
+        if (removed != null) {
+            log.info("removed configuration " + ANSI_WHITE + "{}" + ANSI_RESET, configPath);
+        } else {
+            log.debug("no loaded config for {}", configPath);
+        }
     }
 
     public void reloadConfiguration() throws Exception {

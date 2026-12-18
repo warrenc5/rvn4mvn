@@ -83,8 +83,14 @@ class CommandLocator {
         log.info("commands for {} {}", nvv, commandList);
 
         if (commandList.isEmpty()) {
-            if (Globals.config.commands.containsKey("::")) {
-                commandList.addAll(Globals.config.commands.get("::"));
+            // prefer the project config's own "::" default, fall back to the
+            // global one when it is effectively empty
+            List<String> defaults = Config.getConfig(nvv).commands.get("::");
+            if (defaults == null || defaults.isEmpty()) {
+                defaults = Globals.config.commands.get("::");
+            }
+            if (defaults != null && !defaults.isEmpty()) {
+                commandList.addAll(defaults);
             } else {
                 log.warn("No project commands or default commands, check your config has buildCommands for ::");
             }

@@ -84,6 +84,8 @@ public class Config {
     public String mvnCmd;
     public String mavenHome;
     public Boolean showOutput = true;
+    /** when false, fail map entries for projects under this config are not persisted to disk */
+    public Boolean saveFails = true;
     public Boolean interrupt;
     public String settings;
     public Boolean reuseOutput = true;
@@ -124,6 +126,14 @@ public class Config {
     /** the ancestor config this one inherits defaults from - null for the root */
     public Config parent;
     public boolean followLinks;
+    /** serve the repository http proxy on its port - set "proxy": false to disable */
+    public boolean proxy = true;
+    /** the port the repository http proxy binds - 0 lets the OS pick an ephemeral port */
+    public int proxyPort = 8443;
+    /** the port the http command listener binds - 0 (default) picks an ephemeral port */
+    public int commandPort = 0;
+    /** force ansi escape codes on even when stdout is piped - true by default */
+    public boolean color = true;
     public List<Path> excludedLocations = new ArrayList<>();
 
     /** compiled ant patterns for excludedLocations entries containing glob characters */
@@ -182,6 +192,7 @@ public class Config {
         this.mvnCmd = parent.mvnCmd;
         this.mavenHome = parent.mavenHome;
         this.showOutput = parent.showOutput;
+        this.saveFails = parent.saveFails;
         this.interrupt = parent.interrupt;
         this.settings = parent.settings;
         this.reuseOutput = parent.reuseOutput;
@@ -194,6 +205,10 @@ public class Config {
         this.timeout = parent.timeout;
         this.ignore = parent.ignore;
         this.followLinks = parent.followLinks;
+        this.proxy = parent.proxy;
+        this.proxyPort = parent.proxyPort;
+        this.commandPort = parent.commandPort;
+        this.color = parent.color;
 
         this.env.putAll(parent.env);
         parent.commands.forEach(this::addCommand);
@@ -361,6 +376,7 @@ public class Config {
         StringBuilder sb = new StringBuilder();
         sb.append("Config{mvnCmd=").append(mvnCmd);
         sb.append(", showOutput=").append(showOutput);
+        sb.append(", saveFails=").append(saveFails);
         sb.append(", interrupt=").append(interrupt);
         sb.append(", settings=").append(settings);
         sb.append(", reuseOutput=").append(reuseOutput);
@@ -379,6 +395,9 @@ public class Config {
         sb.append(", interruptMap=").append(interruptMap);
         sb.append(", settingsMap=").append(settingsMap);
         sb.append(", mvnOptsMap=").append(mvnOptsMap);
+        sb.append(", proxy=").append(proxy);
+        sb.append(", proxyPort=").append(proxyPort);
+        sb.append(", commandPort=").append(commandPort);
         sb.append(", javaHomeMap=").append(javaHomeMap);
         sb.append(", mvnArgsMap=").append(mvnArgsMap);
         sb.append(", reuseOutputMap=").append(reuseOutputMap);

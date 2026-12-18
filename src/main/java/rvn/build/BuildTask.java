@@ -117,7 +117,9 @@ record BuildTask(NVV nvv, Config config, String commandFinal, List<String> filte
             }
             logSummary(exit, timedOut, output, then);
             if (exit != 0) {
-                if (output != null) {
+                // the output was already streamed live when showOutput is on
+                boolean showOutput = config.showOutputMap.getOrDefault(nvv, config.showOutput);
+                if (output != null && !showOutput) {
                     try {
                         Rvn.writeFileToStdout(output);
                     } catch (IOException ex) {
@@ -128,7 +130,9 @@ record BuildTask(NVV nvv, Config config, String commandFinal, List<String> filte
             } else {
                 result.complete(Boolean.TRUE);
                 toBuild.remove(nvv);
-                failMap.remove(nvv);
+                if (failMap.remove(nvv) != null) {
+                    Globals.saveFailMap();
+                }
             }
             Globals.thenFinished = Instant.now();
         }

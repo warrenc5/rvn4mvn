@@ -4,5 +4,11 @@
   },
   {
     "name":"java.util.HashMap"
+  },
+  {
+    "name":"java.util.LinkedHashMap"
+  },
+  {
+    "name":"java.util.Arrays$ArrayList"
   }
 ]

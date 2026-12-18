@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
+import java.util.Set;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -36,6 +38,8 @@ class ConfigFactoryTest {
             String content = read(factory.openConfigReader(config));
             assertTrue(content.trim().startsWith("{"), "the legacy prefix should be stripped");
             assertFalse(content.contains("config ="), "the legacy prefix should be stripped");
+            // the old format warning is logged while loading the config
+            factory.loadConfiguration(config);
             assertTrue(catcher.messages().contains("old config format"), "a warning should be logged");
         }
     }
@@ -74,6 +78,39 @@ class ConfigFactoryTest {
                 Globals.repositoryRedirects.get("https://repo.maven.apache.org/maven2"));
         assertEquals(dir.resolve("local-repo"),
                 Globals.repositoryRedirects.get("https://example.org/repo"));
+    }
+
+    /** glob locations with wildcards in parent components walk the filesystem */
+    @Test
+    void globLocationWalksFileSystem() throws Exception {
+        ConfigFactory factory = new ConfigFactory();
+        Path base = configResource("globtest");
+        // *test matches the *test-suffixed dirs, ** crosses boundaries so
+        // testdir1 nested below them matches too, the trailing * takes the
+        // single directory level under testdir1
+        List<String> matches = factory.expandGlobLocation("*test/**/testdir1/*", base);
+        Set<String> names = matches.stream()
+                .map(s -> base.relativize(Paths.get(s)).toString())
+                .collect(java.util.stream.Collectors.toSet());
+        // NB java.nio glob semantics: ** must cross at least one directory
+        // boundary, unlike ant where /a/**/b also matches /a/b - so a
+        // testdir1 directly under a *test dir does NOT match, while one
+        // nested below it does. The trailing * matches a single element,
+        // so deeper levels below testdir1 do not match either.
+        assertEquals(Set.of("alphatest/deep/mid/testdir1/sub6"), names);
+    }
+
+    /** a glob matching nothing logs a warning */
+    @Test
+    void globLocationNoMatchWarns() throws Exception {
+        ConfigFactory factory = new ConfigFactory();
+        Path base = configResource("globtest");
+        try (WarnCatcher catcher = new WarnCatcher()) {
+            List<String> matches = factory.expandGlobLocation("*nope*/**/nowhere", base);
+            assertTrue(matches.isEmpty());
+            assertTrue(catcher.messages().contains("glob location matched nothing"),
+                    "a warning should be logged when a glob matches nothing");
+        }
     }
 
     private static void deleteRecursive(Path dir) throws IOException {

@@ -1,7 +1,9 @@
 package rvn.commands;
 import rvn.project.NVV;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
@@ -9,6 +11,10 @@ import org.slf4j.LoggerFactory;
 import rvn.Globals;
 import rvn.watcher.PathWatcher;
 import rvn.Rvn;
+import static rvn.util.Ansi.ANSI_BOLD;
+import static rvn.util.Ansi.ANSI_ITALIC;
+import static rvn.util.Ansi.ANSI_RESET;
+import static rvn.util.Ansi.ANSI_WHITE;
 
 /**
  * A single interactive command. The group and name identify it for help and
@@ -106,7 +112,8 @@ public abstract class CommandHandler {
         if (matches(command)) {
             Boolean applied = execute(command);
             if (Boolean.TRUE.equals(applied)) {
-                log.info("handled by {} {} {}", name, verb, description);
+                // same styling as the help table: name bold white, description italic
+                log.info("handled by " + ANSI_BOLD + ANSI_WHITE + name + ANSI_RESET + " " + ANSI_ITALIC + description + ANSI_RESET);
             }
             return applied;
         }
@@ -245,6 +252,37 @@ public abstract class CommandHandler {
         String value = path.toString();
         if (!value.isEmpty() && value.toLowerCase().startsWith(prefix.toLowerCase()) && !candidates.contains(value)) {
             candidates.add(value);
+        }
+    }
+
+    /**
+     * Config file path candidates - those already in use plus any config file
+     * (per {@link Globals#configFileNames}) found in a location directory or
+     * one of its ancestors. Globs and non-existent locations are skipped.
+     */
+    protected void addConfigFileCompletions(List<String> candidates, String prefix) {
+        if (Globals.configs != null) {
+            for (Path path : Globals.configs) {
+                addPath(candidates, prefix, path);
+            }
+        }
+        if (Globals.locations == null || Globals.configFileNames == null) {
+            return;
+        }
+        for (String location : Globals.locations) {
+            if (location == null || location.isEmpty() || location.contains("*") || location.contains("?")) {
+                continue;
+            }
+            String expanded = location.startsWith("~") ? Globals.userHome + location.substring(1) : location;
+            Path dir = Paths.get(expanded).toAbsolutePath().normalize();
+            for (Path p = dir; p != null; p = p.getParent()) {
+                for (String name : Globals.configFileNames) {
+                    Path candidate = p.resolve(name);
+                    if (Files.isRegularFile(candidate)) {
+                        addPath(candidates, prefix, candidate);
+                    }
+                }
+            }
         }
     }
 }

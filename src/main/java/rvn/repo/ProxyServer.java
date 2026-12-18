@@ -64,7 +64,8 @@ public class ProxyServer implements Startable {
                     .childOption(ChannelOption.SO_KEEPALIVE, true);
 
             ChannelFuture f = b.bind(port).sync();
-            System.out.println("Proxy server started on port " + port);
+            int boundPort = ((java.net.InetSocketAddress) f.channel().localAddress()).getPort();
+            System.out.println("Proxy server started on port " + boundPort);
             f.channel().closeFuture().sync();
         } finally {
             workerGroup.shutdownGracefully();

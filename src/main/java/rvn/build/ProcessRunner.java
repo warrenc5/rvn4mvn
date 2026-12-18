@@ -5,11 +5,13 @@ import rvn.Rvn;
 import rvn.Globals;
 import rvn.repo.SettingsMirrors;
 import rvn.util.Ansi;
+import rvn.util.CombinedPrintStream;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -24,6 +26,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.stream.Collectors;
@@ -240,49 +243,81 @@ class ProcessRunner {
     }
 
     Callable<Path> redirectOutput(NVV nvv, int commandIndex, ProcessBuilder pb) throws IOException {
-        File nf = null;
-        File tf = null;
         boolean showOutput = Globals.config.showOutputMap.getOrDefault(nvv, Globals.config.showOutput);
-        if (showOutput) {
-            tf = null;
-            if (pb != null) {
-                pb.inheritIO();
+        File tf = File.createTempFile("rvn-", formalizeFileName("-" + nvv.toString()) + ".out");
+        File nf;
+        if (Globals.config.reuseOutputMap.getOrDefault(nvv, Globals.config.reuseOutput)) {
+            nf = new File(tf.getParentFile(), formalizeFileName("rvn-" + nvv.toString() + "-" + commandIndex) + ".out");
+            if (!tf.renameTo(nf)) {
+                if (!nf.exists()) {
+                    log.warn("rename file failed {}", nf.getAbsolutePath());
+                }
             }
-            return () -> null;
         } else {
-            tf = File.createTempFile("rvn-", formalizeFileName("-" + nvv.toString()) + ".out");
-            if (Globals.config.reuseOutputMap.getOrDefault(nvv, Globals.config.reuseOutput)) {
-                nf = new File(tf.getParentFile(), formalizeFileName("rvn-" + nvv.toString() + "-" + commandIndex) + ".out");
-                if (!tf.renameTo(nf)) {
-                    if (!nf.exists()) {
-                        log.warn("rename file failed {}", nf.getAbsolutePath());
-                    }
-                }
-            } else {
-                nf = tf;
-            }
-            if (pb == null) {
-                System.setOut(new PrintStream(new FileOutputStream(nf)));
-                System.setErr(new PrintStream(new FileOutputStream(nf)));
-            } else {
-                pb.redirectOutput(nf);
-                pb.redirectError(nf);
-            }
-            log.info("redirecting to " + ANSI_WHITE + "{}" + ANSI_RESET, nf);
-            Path tp = Path.of(tf.toURI());
-            Path np = Path.of(nf.toURI());
-            return () -> {
-                logs.add(tp);
-                if (Files.exists(np) && Files.exists(tp) && !Files.isSameFile(tp, np)) {
-                    Files.copy(np, tp, StandardCopyOption.REPLACE_EXISTING);
-                }
-                if (!showOutput) {
-                    // TODO make configurable
-                    failMap.put(nvv, tp);
-                }
-                return tp;
-            };
+            nf = tf;
         }
+        AtomicBoolean done = new AtomicBoolean();
+        if (pb == null) {
+            // in-process maven writes via System.out/err - tee console and file
+            FileOutputStream fos = new FileOutputStream(nf);
+            if (showOutput) {
+                System.setOut(new CombinedPrintStream(System.out, fos));
+                System.setErr(new CombinedPrintStream(System.err, fos));
+            } else {
+                System.setOut(new PrintStream(fos));
+                System.setErr(new PrintStream(fos));
+            }
+        } else {
+            pb.redirectOutput(nf);
+            pb.redirectError(nf);
+            if (showOutput) {
+                tailOutput(nf, done);
+            }
+        }
+        log.info("redirecting to " + ANSI_WHITE + "{}" + ANSI_RESET, nf);
+        Path tp = Path.of(tf.toURI());
+        Path np = Path.of(nf.toURI());
+        return () -> {
+            done.set(true);
+            logs.add(tp);
+            if (Files.exists(np) && Files.exists(tp) && !Files.isSameFile(tp, np)) {
+                Files.copy(np, tp, StandardCopyOption.REPLACE_EXISTING);
+            }
+            failMap.put(nvv, tp);
+            Globals.saveFailMap();
+            return tp;
+        };
+    }
+
+    /**
+     * Streams a redirected output file to the console while a build runs -
+     * polls for newly appended bytes, does a final drain once {@code done}
+     * is set and exits.
+     */
+    private void tailOutput(File f, AtomicBoolean done) {
+        Thread t = new Thread(() -> {
+            long pos = 0;
+            try {
+                while (!done.get() || f.length() > pos) {
+                    long size = f.length();
+                    if (size > pos) {
+                        try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                            raf.seek(pos);
+                            byte[] buf = new byte[(int) (size - pos)];
+                            raf.readFully(buf);
+                            System.out.write(buf);
+                            System.out.flush();
+                            pos = size;
+                        }
+                    }
+                    Thread.sleep(200);
+                }
+            } catch (Exception ex) {
+                // file removed or interrupted - stop tailing
+            }
+        }, "rvn-tail-output");
+        t.setDaemon(true);
+        t.start();
     }
 
     Path archiveOutput(NVV nvv, Callable<Path> archive) {

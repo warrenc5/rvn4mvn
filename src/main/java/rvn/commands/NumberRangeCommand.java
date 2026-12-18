@@ -74,7 +74,9 @@ public class NumberRangeCommand extends CommandHandler {
             } catch (InterruptedException ex) {
                 return FALSE;
             }
-            nvvs.stream().forEach(n -> buildIt.buildACommand(n, "-"));
+            // route through the dependency graph so building a project also
+            // queues its downstream dependants (buildACommand would bypass it)
+            buildIt.build(nvvs.toArray(new NVV[0]));
 
             buildIt.lock.release();
 

@@ -39,7 +39,10 @@ class BuildQueue {
         return instance;
     }
 
-    Deque<NVV> q = new ConcurrentLinkedDeque<>();
+    // the deque identity is stable: recomputes replace its contents in place,
+    // never the field, so the builder thread's monitor on q stays valid even
+    // when a project file edit re-schedules builds mid-build
+    final Deque<NVV> q = new ConcurrentLinkedDeque<>();
     final ScheduledThreadPoolExecutor executor;
     final Semaphore lock = new Semaphore(1);
 
@@ -59,6 +62,7 @@ class BuildQueue {
 
     public synchronized void scheduleFuture(NVV nvv, boolean immediate) {
         Duration batchWait = immediate ? Duration.ZERO : Config.getConfig(nvv).batchWaitMap.getOrDefault(nvv, config.batchWait);
+        log.debug("scheduleFuture {} immediate {} batchWait {}", nvv, immediate, batchWait);
 
         futureMap.computeIfPresent(nvv, (nvv1, future) -> {
             Boolean interrupt = config.interruptMap.getOrDefault(nvv1, config.interrupt);
@@ -83,11 +87,14 @@ class BuildQueue {
         futureMap.computeIfAbsent(nvv, nvv1 -> {
             log.debug("submitting {} with batchWait {} ms", nvv, batchWait.toMillis());
             ScheduledFuture<?> future = executor.schedule(() -> {
-                log.debug("executing {} with batchWait {} ms", nvv, batchWait.toMillis());
+                log.debug("task executing {} with batchWait {} ms", nvv, batchWait.toMillis());
                 try {
                     build(nvv);
-                } catch (Exception e) {
-                    log.error("error {}", e);
+                } catch (Throwable e) {
+                    // catch Throwable, not Exception - an Error (e.g. stack
+                    // overflow in the graph code) would otherwise vanish into
+                    // the future
+                    log.error("build task threw {}", e.toString(), e);
                 } finally {
                     //futureMap.remove(nvv);
                 }
@@ -99,13 +106,16 @@ class BuildQueue {
     }
 
     synchronized void build(NVV... nvvs) {
+        log.debug("build {}", java.util.Arrays.toString(nvvs));
         for (NVV nvv : nvvs) {
 
             DependencyResolver.getInstance().buildDeps(nvv, true);
         }
 
         synchronized (q) {
-            q = DependencyResolver.getInstance().reduceG2Q();
+            q.clear();
+            q.addAll(DependencyResolver.getInstance().reduceG2Q());
         }
+        log.debug("queue now {}", q);
     }
 }

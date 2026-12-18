@@ -7,11 +7,14 @@ import rvn.util.Ansi;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import static java.util.stream.Collectors.toList;
+import static rvn.util.Ansi.ANSI_PROJECT;
 import static rvn.util.Ansi.ANSI_CYAN;
 import static rvn.util.Ansi.ANSI_GREEN;
 import static rvn.util.Ansi.ANSI_RESET;
@@ -46,6 +49,7 @@ public class DependencyResolver {
     }
 
     private Graph g;
+    private final Set<NVV> inProgress = new HashSet<>();
 
     private void initGraph() {
         g = new Graph();
@@ -55,12 +59,15 @@ public class DependencyResolver {
 
         buildPaths.entrySet().stream().forEach(e -> {
             NVV nvv = e.getValue();
-            if (Rvn.getProject().needsBuild(nvv)) {
+            if (Rvn.getProject().needsBuild(nvv) && Rvn.getHasher().projectHashChanged(nvv)) {
                 if (!toBuild.contains(nvv)) {
                     toBuild.add(nvv);
                 }
             } else {
-                log.info("skipping build - hashes match " + ANSI_GREEN + "{} " + ANSI_CYAN + " {} " + ANSI_RESET, buildIndex.indexOf(nvv), nvv);
+                // the persisted project hash says it is up to date -
+                // needsBuild alone is unreliable across restarts because
+                // the session scoped per-file hashes start empty
+                toBuild.remove(nvv);
             }
         });
 
@@ -70,10 +77,8 @@ public class DependencyResolver {
                 return Long.compare(buildIndex.indexOf(o1), buildIndex.indexOf(o2));
             }
         });
-
-        toBuild.forEach(nvv -> {
-            log.info("consider building " + ANSI_GREEN + "{} " + ANSI_CYAN + " {} " + ANSI_RESET, buildIndex.indexOf(nvv), nvv);
-        });
+        // no listing here - the found lines in Project.processPom already
+        // show each project with its build index; ~ lists them on demand
     }
 
     public void clear() {
@@ -89,17 +94,29 @@ public class DependencyResolver {
     }
 
     public synchronized void buildDeps(NVV nvv, boolean root) {
+        // guard against recursion cycles (nvv -> parent -> children incl. nvv)
+        // keyed on in-flight state, not graph membership: Graph.insert implicitly
+        // adds vertices, so containsVertex would suppress every recursive call
+        if (inProgress.contains(nvv)) {
+            log.debug("already processing {}", nvv);
+            return;
+        }
+        inProgress.add(nvv);
+        try {
+            buildDepsInner(nvv, root);
+        } finally {
+            inProgress.remove(nvv);
+        }
+    }
+
+    private void buildDepsInner(NVV nvv, boolean root) {
         log.debug("requested to build {}", nvv);
         if (g == null) {
             initGraph();
         }
         synchronized (g) {
             try {
-                if (g.containsVertex(nvv)) {
-                    //return;
-                } else {
-                    g.addVertex(nvv);
-                }
+                g.addVertex(nvv);
                 if (nvv.parent != null) { //add all parents
                     Optional<NVV> pNvv = Rvn.getProject().getProject(nvv.parent);
                     if (pNvv.isPresent() && pNvv.get().isParent && !g.containsVertex(pNvv.get())) { //&& Rvn.getProject().needsBuild(pNvv.get())) {
@@ -115,12 +132,16 @@ public class DependencyResolver {
                             .map(t -> t.getKey())
                             .forEach(n -> {
                                 buildDeps(n, true);
-                                g.insert(n, nvv);
+                                // parent before each child; the child's own
+                                // parent branch skips when the parent vertex
+                                // already exists, so insert the edge here
+                                g.insert(nvv, n);
                             });
                 }
 
                 //Build all projects upon which you depend before you
                 List<NVV> dependencies = getBuildableDependencies(nvv);
+                log.debug("dependencies of {}: {}", nvv, dependencies);
                 dependencies.stream()
                         .forEach(n -> {
                             g.insert(n, nvv);
@@ -130,6 +151,7 @@ public class DependencyResolver {
 
                 //Build all projects which depend on you after you
                 List<NVV> dependants = getBuildableDependants(nvv);
+                log.debug("dependants of {}: {}", nvv, dependants);
                 dependants.stream()
                         .filter(n -> !n.equals(nvv))
                         .forEach(n -> {

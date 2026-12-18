@@ -8,7 +8,6 @@ import rvn.Globals;
 import rvn.util.Ansi;
 
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -92,6 +91,8 @@ public class BuildIt extends Thread implements Startable {
 
     public void buildACommand(NVV nvv, String command) {
         lastChangeFile = null;
+        // explicit build request - bypass the pre-build hash check
+        Globals.forceBuilds.add(nvv);
 
         if (command.equals("-")) {
             command = lastCommand.get(nvv);
@@ -153,6 +154,8 @@ public class BuildIt extends Thread implements Startable {
     }
 
     public synchronized void build(NVV... nvvs) {
+        // explicit build request - bypass the pre-build hash check
+        Arrays.stream(nvvs).forEach(Globals.forceBuilds::add);
         BuildQueue.getInstance().build(nvvs);
     }
 
@@ -172,11 +175,15 @@ public class BuildIt extends Thread implements Startable {
         log.info("waiting for builds");
         BuildQueue queue = BuildQueue.getInstance();
         while (this.isAlive()) {
-            Thread.currentThread().yield();
-            if (queue.lock.getQueueLength() == 0) {
-                try {
-                    Thread.currentThread().sleep(2000l);
-                } catch (InterruptedException ex) {
+            // sleep only when there is nothing queued - checking the
+            // semaphore's wait queue is always empty (this thread is the
+            // only consumer) which stalled every build by 2s
+            synchronized (queue.q) {
+                if (queue.q.isEmpty()) {
+                    try {
+                        Thread.currentThread().sleep(200l);
+                    } catch (InterruptedException ex) {
+                    }
                 }
             }
             try {
@@ -188,22 +195,31 @@ public class BuildIt extends Thread implements Startable {
             synchronized (queue.q) {
                 if (!queue.q.isEmpty()) {
                     NVV nvv = null;
+                    boolean success = false;
                     try {
                         nvv = queue.q.peek();
                         log.info("building q {}", nvv);
                         //Thread.dumpStack();
-                        doBuildTimeout(nvv);
+                        success = doBuildTimeout(nvv);
                     } catch (Throwable t) {
                         log.error("{}", t.getMessage(), t);
                     } finally {
 
                         if (nvv != null) {
-                            try {
-                                queue.q.pop();
-                                DependencyResolver.getInstance().removeVertex(nvv);
-                                log.info("new result {}", queue.q);
-                            } catch (java.util.NoSuchElementException xNSE) {
-                                log.warn("q gone");
+                            // the queue may have been recomputed while this
+                            // build ran (a project file edit re-schedules);
+                            // remove the built entry by value rather than
+                            // blindly popping the head, which could drop a
+                            // different, still unbuilt entry
+                            queue.q.remove(nvv);
+                            DependencyResolver.getInstance().removeVertex(nvv);
+                            log.info("new result {}", queue.q);
+                            if (!success) {
+                                // a failed build invalidates its dependants -
+                                // abort the rest of the queue rather than
+                                // attempting builds that cannot succeed
+                                log.warn(ANSI_RED + "build of {} failed - aborting build queue, {} entries dropped" + ANSI_RESET, nvv, queue.q.size());
+                                queue.q.clear();
                             }
                         }
                     }
@@ -228,6 +244,16 @@ public class BuildIt extends Thread implements Startable {
         //lock.lock();
         if (processMap.containsKey(dir)) {
             log.warn("already building " + ANSI_CYAN + "{}" + ANSI_RESET, nvv);
+            (result = new CompletableFuture<>()).complete(Boolean.FALSE);
+            return result;
+        }
+        // check the hash before actually building - skip queued builds whose
+        // watched files are unchanged since the last successful build; explicit
+        // (immediate or manual) builds are marked forced and bypass this
+        if (!Globals.forceBuilds.remove(nvv) && !Rvn.getHasher().projectHashChanged(nvv)) {
+            // the project is up to date - no longer pending a build
+            toBuild.remove(nvv);
+            log.info(ANSI_GREEN + "\u2714" + ANSI_RESET + " {} " + ANSI_CYAN + "{}" + ANSI_RESET, buildIndex.indexOf(nvv), nvv);
             (result = new CompletableFuture<>()).complete(Boolean.FALSE);
             return result;
         }
@@ -277,17 +303,25 @@ public class BuildIt extends Thread implements Startable {
             log.info("no commands to build");
         }
         if (result != null && result.getNow(Boolean.FALSE)) {
-            dir.toFile().setLastModified(Instant.now().toEpochMilli());
+            // record the build so unchanged queue entries are skipped next time
+            Rvn.getHasher().markProjectBuilt(nvv);
+            // reload the NVV path in case the pom changed during the build
+            try {
+                Rvn.getProject().processPath(dir, false);
+            } catch (Exception ex) {
+                log.warn("reload {} {}", dir, ex.getMessage());
+            }
         }
         return result;
     }
 
-    private void doBuildTimeout(NVV nvv) {
-        doBuildTimeout(nvv, BuildIt.this::locateCommand);
+    private boolean doBuildTimeout(NVV nvv) {
+        return doBuildTimeout(nvv, BuildIt.this::locateCommand);
     }
 
-    void doBuildTimeout(NVV nvv, BiFunction<NVV, Path, List<String>> commandLocator) {
+    boolean doBuildTimeout(NVV nvv, BiFunction<NVV, Path, List<String>> commandLocator) {
         java.util.concurrent.Future future = null;
+        boolean success = false;
         try {
             //lock.unlock();
             future = doBuild(nvv, commandLocator);
@@ -295,9 +329,12 @@ public class BuildIt extends Thread implements Startable {
                 throw new RuntimeException("no result, add some buildCommands to .rvn.json config file");
             }
             future.get(Globals.config.timeoutMap.getOrDefault(nvv, Globals.config.timeout).toMillis(), TimeUnit.MILLISECONDS); // {
+            success = true;
             log.trace("builder next {}", nvv);
             Thread.yield();
         } catch (java.util.concurrent.CancellationException x) {
+            // cancellation is a deliberate stop - leave the queue in place
+            success = true;
             log.warn(ANSI_GREEN + " {} " + ANSI_RED + "Cancelled" + ANSI_RESET + " {}", buildIndex.indexOf(nvv), nvv);
         } catch (java.util.concurrent.CompletionException ex) {
             if (ex.getCause() instanceof InterruptedException) {
@@ -315,6 +352,7 @@ public class BuildIt extends Thread implements Startable {
         } finally {
             Rvn.resetOut();
         }
+        return success;
     }
 
     public String removeDebug(String s) {

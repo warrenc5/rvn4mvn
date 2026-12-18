@@ -1,6 +1,8 @@
 package rvn.project;
 import rvn.Rvn;
 import rvn.util.Ansi;
+import static rvn.util.Ansi.ANSI_PROJECT;
+import static rvn.util.Ansi.ANSI_PATH;
 import rvn.Globals;
 import rvn.util.Hasher;
 import rvn.util.Util;
@@ -269,7 +271,19 @@ public class Project {
                 }
             }
 
-            log.debug("found build {} {}", nvv, path);
+            // assign the build index number as the project is discovered so
+            // the found-build lines carry it; only report the first sighting
+            // at info - the watcher reprocesses the same poms later
+            final boolean discovered = !buildIndex.contains(nvv);
+            if (discovered) {
+                buildIndex.add(nvv);
+            }
+            final String found = BuildStatus.listLine(nvv, path);
+            if (discovered) {
+                log.info(found, nvv, path);
+            } else {
+                log.debug(found, nvv, path);
+            }
             buildArtifact.put(nvv, path);
             buildPaths.put(path, nvv);
         } else if (path.toString().endsWith(".pom")) {
@@ -362,6 +376,10 @@ public class Project {
 
     private NVV findPom(Path path) throws Exception {
         // return buildPaths.get(path);
+        NVV direct = buildPaths.get(path);
+        if (direct != null) {
+            return direct;
+        }
         List<Map.Entry<Path, NVV>> base = buildPaths.entrySet().stream().filter(e -> isBasePath(e.getKey(), path))
                 .collect(Collectors.toList());
 
@@ -377,6 +395,15 @@ public class Project {
         }
         // map(e -> e.getKey()).reducefindFirst().orElseThrow(() -> new Exception("not
         // known " + path));
+    }
+
+    /** the project that owns the given file - its build path entry or nearest containing base */
+    public NVV projectFor(Path path) {
+        try {
+            return findPom(path);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private Path findPath(String name, String vendor, String version) {

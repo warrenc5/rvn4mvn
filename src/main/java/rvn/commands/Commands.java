@@ -24,6 +24,7 @@ import static java.lang.Boolean.TRUE;
  * <li>{@link OutputCommands} - output viewing (hide/show, fail map, logs)</li>
  * <li>{@link ProjectCommands} - coordinate/project selection (GAV, path, groups)</li>
  * <li>{@link ConfigCommands} - configuration (reload, show, timeouts)</li>
+ * <li>{@link ClientCommands} - remote command client (post args to an http command server)</li>
  * </ul>
  *
  * @author wozza
@@ -64,11 +65,13 @@ public class Commands {
         OutputCommands output = new OutputCommands(ctx);
         ProjectCommands projects = new ProjectCommands(ctx);
         ConfigCommands config = new ConfigCommands(ctx);
+        ClientCommands clients = new ClientCommands(ctx);
 
         groups.add(build.group());
         groups.add(output.group());
         groups.add(projects.group());
         groups.add(config.group());
+        groups.add(clients.group());
         groups.add(new CommandGroup(HELP_GROUP, HELP_GROUP_DESCRIPTION));
 
         List<CommandHandler> commandHandlers = new ArrayList<>();
@@ -128,8 +131,13 @@ public class Commands {
         commandHandlers.add(build.clearHashes()); // ##
         commandHandlers.add(build.buildOutdated()); // #
         commandHandlers.add(config.listCommands()); // =
+        commandHandlers.add(clients.client()); // client [host=] [port=] [path=]
         commandHandlers.add(projects.missingDeps()); // %
         commandHandlers.add(projects.searchDependents()); // &
+        // before buildCoordinates - its isNVV matcher would swallow "<GAV"
+        commandHandlers.add(projects.showParent()); // <
+        // before buildCoordinates - its isNVV matcher would swallow "mvn g:a:v goal"
+        commandHandlers.add(projects.runCommand()); // mvn|mvnd
         commandHandlers.add(projects.buildCoordinates()); // [GAV]
         commandHandlers.add(build.buildByPath()); // path
         commandHandlers.add(projects.dumpFile()); // path (*.out)

@@ -141,16 +141,30 @@ public class EventWatcher extends Thread implements Startable {
 
         boolean updated = false;
         if (path != null) {
+            // keep the per-file fingerprint (path:size:mtime) fresh
             updated = Rvn.getHasher().update(path);
+        }
+        if (updated) {
+            log.trace("file fingerprint changed {}", path);
         }
 
         if (!immediate && Config.getConfig(nvv).ignore) {
             log.info(
                     "ignored " + ANSI_CYAN + "{}" + ANSI_PURPLE + " {}" + ANSI_RESET,
                     nvv, path);
+            return;
         }
-        if (updated || immediate) {
+        if (immediate) {
+            // explicit builds bypass the pre-build hash check in BuildIt.doBuild
+            Globals.forceBuilds.add(nvv);
+        }
+        // recompute the project hash (path:size:mtime of every watched file)
+        // and compare against the stored value from the last successful build
+        log.debug("processChange gate {} immediate {} updated {} projectHashChanged {}", nvv, immediate, updated, Rvn.getHasher().projectHashChanged(nvv));
+        if (immediate || Rvn.getHasher().projectHashChanged(nvv)) {
             buildIt.scheduleFuture(nvv, immediate);
+        } else {
+            log.debug("no project hash change {}", nvv);
         }
     }
 
@@ -194,11 +208,15 @@ public class EventWatcher extends Thread implements Startable {
             }
 
             if (child.equals(config) || Rvn.getConfigFactory().isConfigFile(child)) {
-                try {
-                    log.info(ANSI_RED + "config changed " + ANSI_GREEN + "{}" + ANSI_RESET, child);
-                    Rvn.getConfigFactory().reloadConfiguration(child);
-                } catch (Throwable ex) {
-                    log.error("{}", ex.getMessage(), ex);
+                if (kind == ENTRY_DELETE) {
+                    Rvn.getConfigFactory().removeConfiguration(child);
+                } else {
+                    try {
+                        log.info(ANSI_RED + "config changed " + ANSI_GREEN + "{}" + ANSI_RESET, child);
+                        Rvn.getConfigFactory().reloadConfiguration(child);
+                    } catch (Throwable ex) {
+                        log.error("{}", ex.getMessage(), ex);
+                    }
                 }
                 return;
             }
@@ -209,12 +227,20 @@ public class EventWatcher extends Thread implements Startable {
                 if (cancelKey.isPresent()) {
                     cancelKey.get().cancel();
                 }
-                // TODO remove from buildArtifacts
                 NVV nvv = Globals.buildPaths.get(child);
                 if (nvv != null) {
                     Globals.buildArtifact.remove(nvv);
                     Globals.buildPaths.remove(child);
                     log.info("deleted {} from build", nvv);
+                } else {
+                    // deleting a watched file invalidates that project's combined
+                    // hash - reschedule the owning project so it is rebuilt and
+                    // the new hash recorded on success
+                    NVV owner = project.projectFor(child);
+                    if (owner != null) {
+                        log.info("deleted {} - rebuilding {}", child, owner);
+                        buildIt.scheduleFuture(owner, false);
+                    }
                 }
 
             } else if (kind == ENTRY_CREATE) {

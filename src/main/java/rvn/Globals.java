@@ -4,7 +4,11 @@ import rvn.repo.ProxyServer;
 import rvn.config.Config;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -69,6 +73,8 @@ public class Globals {
     public static Map<Path, Process> processMap;
     public static Map<NVV, Future> futureMap;
     public static Map<Integer, String> previousCmdIdx;
+    /** builds requested explicitly (immediate or manual commands) - bypass the pre-build hash check */
+    public static Set<NVV> forceBuilds;
 
 
     public static NVV lastNvv;
@@ -82,6 +88,8 @@ public class Globals {
     /** when this Rvn run started - locks older than this are stale */
     public static final Instant startTime = Instant.now();
     public static Path hashConfig = Paths.get(userHome + File.separator + ".m2" + File.separator + "rvn.hashes");
+    /** persisted fail map - survives restarts so failures from previous runs remain visible */
+    public static Path failFile = Paths.get(userHome + File.separator + ".m2" + File.separator + "rvn.fail");
 
     public static Instant thenFinished = null; //TODO use map for concurrent builds
     public static Instant thenStarted = null;
@@ -101,6 +109,56 @@ public class Globals {
         repoArtifact = new ConcurrentSkipListMap<NVV, Path>(repoArtifact);
         projects = new ConcurrentHashMap<>(projects);
         parent = Collections.synchronizedMap(new LinkedHashMap<>(parent));
+    }
+
+    /**
+     * Persist the fail map to ~/.m2/rvn.fail. Keys are coordinate component
+     * lists rather than NVVs themselves - the live NVVs drag their whole
+     * dependency graph (deps, parents) into the serialization. Only the
+     * current project set is persisted (stale entries for removed projects
+     * are dropped) and saveFails=false selectively disables persistent fail
+     * storage for a config context.
+     */
+    public static synchronized void saveFailMap() {
+        if (failMap == null) {
+            return;
+        }
+        try {
+            Map<List<String>, String> snapshot = new LinkedHashMap<>();
+            buildArtifact.keySet().stream()
+                    .filter(nvv -> failMap.get(nvv) != null)
+                    .filter(nvv -> Config.of(nvv).saveFails)
+                    .forEach(nvv -> snapshot.put(Arrays.asList(nvv.vendor, nvv.name, nvv.version, nvv.classifier), failMap.get(nvv).toString()));
+            try (FileOutputStream fos = new FileOutputStream(failFile.toFile());
+                    ObjectOutputStream oos = new ObjectOutputStream(fos)) {
+                oos.writeObject(snapshot);
+                fos.flush();
+            }
+        } catch (IOException x) {
+            System.err.println("saving fail map " + failFile + " - " + x.getMessage());
+        }
+    }
+
+    /** load the persisted fail map from a previous run - merged into the live map */
+    @SuppressWarnings("unchecked")
+    public static synchronized void loadFailMap() {
+        if (failMap == null || !Files.exists(failFile)) {
+            return;
+        }
+        try (FileInputStream fis = new FileInputStream(failFile.toFile());
+                ObjectInputStream ois = new ObjectInputStream(fis)) {
+            Map<List<String>, String> persisted = (Map<List<String>, String>) ois.readObject();
+            persisted.forEach((coords, path) -> {
+                if (coords != null && coords.size() >= 2) {
+                    NVV nvv = new NVV(coords.get(1), coords.get(0), coords.get(2));
+                    nvv.classifier = coords.size() > 3 ? coords.get(3) : null;
+                    failMap.put(nvv, path == null ? null : Paths.get(path));
+                }
+            });
+            System.err.println("loaded fail map " + failFile + " " + persisted.size() + " entries");
+        } catch (IOException | ClassNotFoundException x) {
+            System.err.println("reading fail map " + failFile + " - " + x.getMessage());
+        }
     }
 
     public static void init() {
@@ -132,6 +190,7 @@ public class Globals {
         // synchronize on the map themselves)
         failMap = Collections.synchronizedMap(new LinkedHashMap<>());
         futureMap = new ConcurrentHashMap<>();
+        forceBuilds = ConcurrentHashMap.newKeySet();
 
         lastCommand = new ConcurrentHashMap<>();
         paths = new CopyOnWriteArrayList<>();
